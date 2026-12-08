@@ -19,7 +19,7 @@ import { MobileBottomBar } from './components/MobileBottomBar';
 import { SyncStatusIndicator } from './components/SyncStatusIndicator';
 import { SyncSettingsModal } from './components/SyncSettingsModal';
 import { isPhoneScreen, isTouchPrimary, isTablet, isAndroidTablet, getDeviceCategory } from './utils/platform';
-import { ipcService, syncService, resolveBoardId, CANONICAL_ROOT_BOARD_ID } from './services/ipc';
+import { ipcService, syncService, resolveBoardId, CANONICAL_ROOT_BOARD_ID, hasRecentLocalWrites } from './services/ipc';
 import { imageCache } from './services/imageCache';
 import { getBoardThemeForTitle } from './utils/boardIconUtils';
 import { getConnectedLinesToDelete, pruneOrphanedLines } from './utils/lineUtils';
@@ -151,8 +151,23 @@ export const App: React.FC = () => {
     setEditingElementId(null);
   }, []);
 
-  const recordHistory = useCallback((currentState: Element[]) => {
-    setUndoStack((prev) => [...prev.slice(-30), currentState]);
+  // Consecutive edits that share a group key (e.g. typing into the same element) collapse
+  // into a single undo step until the user pauses for HISTORY_GROUP_IDLE_MS.
+  const HISTORY_GROUP_IDLE_MS = 1200;
+  const historyGroupRef = useRef<{ key: string; time: number } | null>(null);
+  const recordHistory = useCallback((currentState: Element[], groupKey?: string) => {
+    const now = Date.now();
+    if (groupKey) {
+      const last = historyGroupRef.current;
+      if (last && last.key === groupKey && now - last.time < HISTORY_GROUP_IDLE_MS) {
+        last.time = now;
+        return;
+      }
+      historyGroupRef.current = { key: groupKey, time: now };
+    } else {
+      historyGroupRef.current = null;
+    }
+    setUndoStack((prev) => [...prev.slice(-49), currentState]);
     setRedoStack([]);
   }, []);
 
@@ -160,6 +175,7 @@ export const App: React.FC = () => {
     if (undoStack.length === 0) return;
     const previousState = undoStack[undoStack.length - 1];
     const nextUndo = undoStack.slice(0, -1);
+    historyGroupRef.current = null;
 
     setUndoStack(nextUndo);
     setRedoStack((prev) => [elements, ...prev]);
@@ -180,6 +196,7 @@ export const App: React.FC = () => {
     if (redoStack.length === 0) return;
     const nextState = redoStack[0];
     const nextRedo = redoStack.slice(1);
+    historyGroupRef.current = null;
 
     setRedoStack(nextRedo);
     setUndoStack((prev) => [...prev, elements]);
@@ -229,6 +246,8 @@ export const App: React.FC = () => {
   editingElementIdRef.current = editingElementId;
 
   // Phase 5: Reactive UI refresh when background sync merges changes (Task 5.9)
+  const refreshRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshCurrentBoardElementsRef = useRef<() => Promise<void>>(async () => {});
   const refreshCurrentBoardElements = useCallback(async () => {
     try {
       const activeBoardId = currentBoardIdRef.current;
@@ -237,15 +256,35 @@ export const App: React.FC = () => {
       if (orphanedLineIds.length > 0) {
         orphanedLineIds.forEach((id) => ipcService.deleteElement(id).catch(console.error));
       }
+      // A local write may have landed after this snapshot was read; applying it now would
+      // briefly revert what the user just did. Try again once local writes have settled.
+      if (hasRecentLocalWrites() || currentBoardIdRef.current !== activeBoardId) {
+        if (refreshRetryTimerRef.current) clearTimeout(refreshRetryTimerRef.current);
+        refreshRetryTimerRef.current = setTimeout(() => {
+          refreshRetryTimerRef.current = null;
+          refreshCurrentBoardElementsRef.current();
+        }, 500);
+        return;
+      }
       setElements((prev) => {
         const editingId = editingElementIdRef.current;
-        if (editingId) {
-          const currentlyEditing = prev.find((e) => e.id === editingId);
-          if (currentlyEditing) {
-            return validElements.map((d) => (d.id === editingId ? currentlyEditing : d));
+        const prevById = new Map(prev.map((p) => [p.id, p]));
+        let changed = validElements.length !== prev.length;
+        const next = validElements.map((d, i) => {
+          const old = prevById.get(d.id);
+          if (old && d.id === editingId) {
+            if (prev[i] !== old) changed = true;
+            return old;
           }
-        }
-        return validElements;
+          // Reuse the existing object when nothing changed so React can skip work.
+          if (old && JSON.stringify(old) === JSON.stringify(d)) {
+            if (prev[i] !== old) changed = true;
+            return old;
+          }
+          changed = true;
+          return d;
+        });
+        return changed ? next : prev;
       });
       // Also update board title if it was modified remotely
       try {
@@ -266,6 +305,7 @@ export const App: React.FC = () => {
       console.error('Failed to refresh elements after sync:', e);
     }
   }, []);
+  refreshCurrentBoardElementsRef.current = refreshCurrentBoardElements;
 
   // Initial check to normalize root board title to 'Home' across all platforms
   useEffect(() => {
@@ -316,17 +356,18 @@ export const App: React.FC = () => {
           for (const item of results) {
             const stats = Array.isArray(item) ? item[1] : item;
             if (stats && typeof stats === 'object') {
-              changesCount += (stats.rows_pulled || 0) + (stats.rows_pushed || 0);
+              changesCount += stats.rows_pulled || 0;
             }
           }
         } else if (results && typeof results === 'object') {
           for (const res of Object.values(results) as any[]) {
             const stats = Array.isArray(res) ? res[1] : res;
             if (stats && typeof stats === 'object') {
-              changesCount += (stats.rows_pulled || 0) + (stats.rows_pushed || 0);
+              changesCount += stats.rows_pulled || 0;
             }
           }
         }
+        // Only reload when another device actually sent us something.
         if (changesCount > 0) {
           await refreshCurrentBoardElements();
         }
@@ -336,21 +377,26 @@ export const App: React.FC = () => {
     // 1. Immediate sync on app launch / reload
     triggerSyncCycle();
 
-    // 2. On window focus or app visibility change (e.g. Android app resumed from background)
+    // 2. On window focus or app visibility change (e.g. Android app resumed from background).
+    // A full reload is only needed when coming back from the background; a plain window
+    // focus just syncs (which reloads by itself if anything arrived).
+    const handleFocus = () => {
+      triggerSyncCycle();
+    };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         triggerSyncCycle();
         refreshCurrentBoardElements();
       }
     };
-    window.addEventListener('focus', handleVisibility);
+    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
 
     // 3. Periodic continuous sync timer: syncs every 2 seconds
     const intervalTimer = setInterval(triggerSyncCycle, 2000);
 
     return () => {
-      window.removeEventListener('focus', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
       clearInterval(intervalTimer);
     };
@@ -507,11 +553,14 @@ export const App: React.FC = () => {
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || activeEl?.isContentEditable;
 
       if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
-        if (e.shiftKey) {
+        // While typing, leave Ctrl+Z / Ctrl+Shift+Z to the text field's own undo.
+        if (isTyping) {
+          // fall through
+        } else if (e.shiftKey) {
           e.preventDefault();
           handleRedo();
           return;
-        } else if (!isTyping) {
+        } else {
           e.preventDefault();
           handleUndo();
           return;
@@ -787,11 +836,13 @@ export const App: React.FC = () => {
   };
 
   const handleContentChange = async (id: string, newContent: Record<string, any>) => {
-    recordHistory(elements);
+    // Typing into one element produces one undo step per burst, not one per keystroke.
+    recordHistory(elements, `content:${id}`);
 
     const currentEl = elements.find((el) => el.id === id);
     let finalContent = newContent;
     let styleToUpdate: Record<string, any> | null = null;
+    let boardTitleUpdate: { boardId: string; title: string } | null = null;
 
     if (currentEl?.element_type === 'nested_board' && newContent.title !== undefined) {
       const oldTitle = currentEl.content?.title;
@@ -820,11 +871,8 @@ export const App: React.FC = () => {
         }
 
         if (currentEl.content?.target_board_id) {
-          try {
-            await ipcService.updateBoard(currentEl.content.target_board_id, newTitle);
-          } catch (e) {
-            console.error('Failed to update board title in db:', e);
-          }
+          // Written after the UI updates (below) so typing a board title never waits on the DB.
+          boardTitleUpdate = { boardId: currentEl.content.target_board_id, title: newTitle };
         }
       }
     }
@@ -843,6 +891,11 @@ export const App: React.FC = () => {
     );
 
     try {
+      if (boardTitleUpdate) {
+        ipcService.updateBoard(boardTitleUpdate.boardId, boardTitleUpdate.title).catch((e) => {
+          console.error('Failed to update board title in db:', e);
+        });
+      }
       await ipcService.updateElementContent(id, finalContent);
       if (styleToUpdate) {
         await ipcService.updateElementStyle(id, styleToUpdate);

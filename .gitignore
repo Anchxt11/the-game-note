@@ -35,3 +35,7 @@ release.keystore
 *.jks
 *.idsig
 *.apk
+# Local development database (user data, not source)
+milanote.db
+*.db-wal
+*.db-shm

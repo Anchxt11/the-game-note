@@ -45,6 +45,9 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [restoringFilename, setRestoringFilename] = useState<string | null>(null);
+  // Two-step in-app confirmation for restores (replaces the native window.confirm dialog).
+  const [confirmRestoreFilename, setConfirmRestoreFilename] = useState<string | null>(null);
+  const confirmRestoreTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [backupNotice, setBackupNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Device name edit
@@ -137,10 +140,21 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
   };
 
   const handleRestoreBackup = async (filename: string) => {
-    const ok = window.confirm(
-      `Restoring from "${filename}" will overwrite your current active database with this snapshot.\n\nA safety backup (.bak) of your current database will be saved automatically first.\n\nDo you want to proceed?`
-    );
-    if (!ok) return;
+    if (confirmRestoreFilename !== filename) {
+      setConfirmRestoreFilename(filename);
+      setBackupNotice({
+        type: 'error',
+        message: `Restoring "${filename}" replaces your current data with this snapshot (a safety backup is saved first). Click "Confirm" to proceed.`,
+      });
+      if (confirmRestoreTimerRef.current) clearTimeout(confirmRestoreTimerRef.current);
+      confirmRestoreTimerRef.current = setTimeout(() => {
+        setConfirmRestoreFilename(null);
+        setBackupNotice(null);
+      }, 6000);
+      return;
+    }
+    if (confirmRestoreTimerRef.current) clearTimeout(confirmRestoreTimerRef.current);
+    setConfirmRestoreFilename(null);
 
     try {
       setRestoringFilename(filename);
@@ -1033,7 +1047,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
                           }}
                         >
                           <RotateCcw size={12} className={restoringFilename === b.filename ? 'spin-sync-icon' : ''} />
-                          <span>{restoringFilename === b.filename ? 'Restoring...' : 'Restore'}</span>
+                          <span>{restoringFilename === b.filename ? 'Restoring...' : confirmRestoreFilename === b.filename ? 'Confirm' : 'Restore'}</span>
                         </button>
                       </div>
                     ))

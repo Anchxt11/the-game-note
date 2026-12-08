@@ -323,7 +323,7 @@ export const PairingDialog: React.FC<PairingDialogProps> = ({
                   />
 
                   <p style={{ margin: 0, fontSize: '12px', color: '#94a3b8', textAlign: 'center' }}>
-                    Scan this QR code with the Milanote app on your tablet or phone.
+                    Scan this QR code with the Game-Note app on your tablet or phone.
                   </p>
 
                   {/* Text code copy block */}

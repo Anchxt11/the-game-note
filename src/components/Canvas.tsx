@@ -104,6 +104,35 @@ const getRichLinkData = (url: string) => {
   };
 };
 
+/** How long after the last keystroke a rich-text edit is written to the database. */
+const AUTOSAVE_DELAY_MS = 600;
+
+// Mathematically locked, jitter-free antialiased dot grid.
+// Shared by the React render and the live (DOM-driven) zoom/pan path.
+const BASE_GRID = 22;
+function getGridStyle(panX: number, panY: number, scale: number, minScale: number) {
+  const scaledGrid = BASE_GRID * scale;
+  // Account for radial-gradient centering at (scaledGrid/2, scaledGrid/2):
+  // (pan - scaledGrid / 2) places the dot at exactly (pan + k * scaledGrid), matching canvas coordinates 1:1.
+  const rawX = panX - scaledGrid / 2;
+  const rawY = panY - scaledGrid / 2;
+  const gridPosX = Number((((rawX % scaledGrid) + scaledGrid) % scaledGrid).toFixed(3));
+  const gridPosY = Number((((rawY % scaledGrid) + scaledGrid) % scaledGrid).toFixed(3));
+  const gridPatternSize = Number(scaledGrid.toFixed(3));
+  // Antialiased dot sizing with perceptual scaling
+  const dotRadius = Math.max(0.75, Math.min(1.35, 0.85 * Math.pow(scale, 0.35)));
+  // Smooth opacity falloff when zoomed out to prevent high-frequency moiré noise
+  const fade = Math.min(1, Math.max(0, (scale - minScale) / 0.35));
+  const dotAlpha = Number((0.14 * fade).toFixed(3));
+  return {
+    backgroundPosition: `${gridPosX}px ${gridPosY}px`,
+    backgroundSize: `${gridPatternSize}px ${gridPatternSize}px`,
+    backgroundImage: dotAlpha > 0.005
+      ? `radial-gradient(circle, rgba(255, 255, 255, ${dotAlpha}) ${dotRadius.toFixed(2)}px, rgba(255, 255, 255, 0) ${(dotRadius + 0.5).toFixed(2)}px)`
+      : 'none',
+  };
+}
+
 const openExternalUrl = async (targetUrl: string) => {
   if (!targetUrl) return;
   const finalUrl = targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`;
@@ -201,8 +230,10 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
     el.innerHTML = cleanHtml;
   }, [cleanHtml, isEditing, flushChanges]);
 
+  const autosaveTimerRef = useRef<number | null>(null);
   useEffect(() => {
     return () => {
+      if (autosaveTimerRef.current !== null) clearTimeout(autosaveTimerRef.current);
       flushChanges();
     };
   }, [flushChanges]);
@@ -321,8 +352,18 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
           }
         }
         lastHtmlRef.current = target.innerHTML;
+        // Autosave shortly after typing pauses so nothing is lost if the app closes mid-edit.
+        if (autosaveTimerRef.current !== null) clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = window.setTimeout(() => {
+          autosaveTimerRef.current = null;
+          flushChanges();
+        }, AUTOSAVE_DELAY_MS);
       }}
       onBlur={() => {
+        if (autosaveTimerRef.current !== null) {
+          clearTimeout(autosaveTimerRef.current);
+          autosaveTimerRef.current = null;
+        }
         flushChanges();
       }}
     />
@@ -396,8 +437,10 @@ const ImageCaptionEditorComponent: React.FC<ImageCaptionEditorComponentProps> = 
     el.innerHTML = cleanCaption;
   }, [cleanCaption, isEditing, flushChanges]);
 
+  const autosaveTimerRef = useRef<number | null>(null);
   useEffect(() => {
     return () => {
+      if (autosaveTimerRef.current !== null) clearTimeout(autosaveTimerRef.current);
       flushChanges();
     };
   }, [flushChanges]);
@@ -428,8 +471,17 @@ const ImageCaptionEditorComponent: React.FC<ImageCaptionEditorComponentProps> = 
       style={{ color: '#e4ebf7', minHeight: '20px', outline: 'none', fontSize: '13.5px' }}
       onInput={(e) => {
         lastCaptionRef.current = e.currentTarget.innerHTML;
+        if (autosaveTimerRef.current !== null) clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = window.setTimeout(() => {
+          autosaveTimerRef.current = null;
+          flushChanges();
+        }, AUTOSAVE_DELAY_MS);
       }}
       onBlur={() => {
+        if (autosaveTimerRef.current !== null) {
+          clearTimeout(autosaveTimerRef.current);
+          autosaveTimerRef.current = null;
+        }
         flushChanges();
       }}
     />
@@ -1339,10 +1391,25 @@ export const Canvas: React.FC<CanvasProps> = ({
     moved: boolean;
   } | null>(null);
   const lastPinchEndTimeRef = useRef(0);
+  // While a zoom/pan gesture is in flight, the DOM transform is driven directly from
+  // these refs (see applyLiveView) and React state is only committed once the gesture
+  // settles. This avoids re-rendering App + every card on each animation frame.
+  const liveViewRef = useRef(false);
+  const stopViewAnimationsRef = useRef<() => void>(() => {});
+  const liveCommitTimerRef = useRef<number | null>(null);
+  const planeRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const zoomOsdRef = useRef<HTMLDivElement>(null);
+  const zoomOsdValRef = useRef<HTMLSpanElement>(null);
+  const hThumbRef = useRef<HTMLDivElement>(null);
+  const vThumbRef = useRef<HTMLDivElement>(null);
+  const getPanLimitsRef = useRef<((w: number, h: number, s: number) => { panLimits: { minPanX: number; maxPanX: number; minPanY: number; maxPanY: number } }) | null>(null);
   const scaleRef = useRef(scale);
-  scaleRef.current = scale;
   const panRef = useRef(pan);
-  panRef.current = pan;
+  if (!liveViewRef.current) {
+    scaleRef.current = scale;
+    panRef.current = pan;
+  }
 
   const targetScaleRef = useRef<number | null>(null);
   const zoomAnchorRef = useRef<{ x: number; y: number } | null>(null);
@@ -1351,26 +1418,98 @@ export const Canvas: React.FC<CanvasProps> = ({
   const zoomOriginRef = useRef<{ scale: number; pan: { x: number; y: number } } | null>(null);
   const lastInternalScaleSetRef = useRef(scale);
 
-  const [zoomOsd, setZoomOsd] = useState<{ scale: number; visible: boolean }>({
-    scale,
-    visible: false,
-  });
   const zoomOsdTimerRef = useRef<number | null>(null);
   const lastDoubleClickTimeRef = useRef<number>(0);
   const lastTouchTimeRef = useRef<number>(0);
   const elementSelectedAtPointerDownRef = useRef<boolean>(false);
   const lastElementTapRef = useRef<{ id: string; time: number; x: number; y: number } | null>(null);
 
+  // Updated imperatively so showing the zoom level never re-renders the canvas.
   const triggerZoomOsd = useCallback((newScale: number) => {
-    setZoomOsd({ scale: newScale, visible: true });
+    if (zoomOsdValRef.current) {
+      zoomOsdValRef.current.textContent = `${Math.round(newScale * 100)}%`;
+    }
+    zoomOsdRef.current?.classList.add('visible');
     if (zoomOsdTimerRef.current !== null) {
       clearTimeout(zoomOsdTimerRef.current);
     }
     zoomOsdTimerRef.current = window.setTimeout(() => {
-      setZoomOsd((prev) => ({ ...prev, visible: false }));
+      zoomOsdRef.current?.classList.remove('visible');
       zoomOsdTimerRef.current = null;
     }, 1000);
   }, []);
+
+  const writeViewToDom = useCallback((nextPan: { x: number; y: number }, nextScale: number) => {
+    if (planeRef.current) {
+      planeRef.current.style.transform = `translate(${nextPan.x}px, ${nextPan.y}px) scale(${nextScale})`;
+    }
+    if (gridRef.current) {
+      const g = getGridStyle(nextPan.x, nextPan.y, nextScale, minScaleRef.current);
+      gridRef.current.style.backgroundPosition = g.backgroundPosition;
+      gridRef.current.style.backgroundSize = g.backgroundSize;
+      gridRef.current.style.backgroundImage = g.backgroundImage;
+    }
+    if (containerRef.current) {
+      containerRef.current.setAttribute('data-pan-x', String(nextPan.x));
+      containerRef.current.setAttribute('data-pan-y', String(nextPan.y));
+      // Keep scrollbar thumbs tracking the live view (same maths as scrollbarMetrics).
+      if ((hThumbRef.current || vThumbRef.current) && getPanLimitsRef.current) {
+        const rect = containerRef.current.getBoundingClientRect();
+        const { panLimits } = getPanLimitsRef.current(rect.width, rect.height, nextScale);
+        const travelX = panLimits.maxPanX - panLimits.minPanX;
+        const travelY = panLimits.maxPanY - panLimits.minPanY;
+        if (hThumbRef.current && travelX > 0) {
+          const ratio = Math.max(0.08, Math.min(0.85, rect.width / (rect.width + travelX)));
+          const progress = Math.max(0, Math.min(1, (panLimits.maxPanX - nextPan.x) / travelX));
+          hThumbRef.current.style.width = `${ratio * 100}%`;
+          hThumbRef.current.style.left = `${progress * (100 - ratio * 100)}%`;
+        }
+        if (vThumbRef.current && travelY > 0) {
+          const ratio = Math.max(0.08, Math.min(0.85, rect.height / (rect.height + travelY)));
+          const progress = Math.max(0, Math.min(1, (panLimits.maxPanY - nextPan.y) / travelY));
+          vThumbRef.current.style.height = `${ratio * 100}%`;
+          vThumbRef.current.style.top = `${progress * (100 - ratio * 100)}%`;
+        }
+      }
+    }
+  }, []);
+
+  /** Writes pan/scale straight to the DOM without a React render. */
+  const applyLiveView = useCallback((nextPan: { x: number; y: number }, nextScale: number) => {
+    liveViewRef.current = true;
+    panRef.current = nextPan;
+    scaleRef.current = nextScale;
+    writeViewToDom(nextPan, nextScale);
+  }, [writeViewToDom]);
+
+  /** Pushes the live DOM view back into React state (one render per gesture). */
+  const commitLiveView = useCallback(() => {
+    if (liveCommitTimerRef.current !== null) {
+      clearTimeout(liveCommitTimerRef.current);
+      liveCommitTimerRef.current = null;
+    }
+    if (!liveViewRef.current) return;
+    const finalScale = Number(scaleRef.current.toFixed(3));
+    const finalPan = { x: Math.round(panRef.current.x), y: Math.round(panRef.current.y) };
+    liveViewRef.current = false;
+    scaleRef.current = finalScale;
+    panRef.current = finalPan;
+    lastInternalScaleSetRef.current = finalScale;
+    writeViewToDom(finalPan, finalScale);
+    onSetScale(finalScale);
+    setPan(finalPan);
+  }, [onSetScale, writeViewToDom]);
+
+  /** Commits once the view has been idle for a moment (for gestures without a clear end). */
+  const scheduleLiveCommit = useCallback((delay = 140) => {
+    if (liveCommitTimerRef.current !== null) {
+      clearTimeout(liveCommitTimerRef.current);
+    }
+    liveCommitTimerRef.current = window.setTimeout(() => {
+      liveCommitTimerRef.current = null;
+      commitLiveView();
+    }, delay);
+  }, [commitLiveView]);
 
   const lineHandleDragRef = useRef<{
     lineId: string;
@@ -1431,18 +1570,22 @@ export const Canvas: React.FC<CanvasProps> = ({
   const screenToCanvas = useCallback((screenX: number, screenY: number) => {
     if (!containerRef.current) return { x: 0, y: 0 };
     const rect = containerRef.current.getBoundingClientRect();
-    const x = (screenX - rect.left - pan.x) / scale;
-    const y = (screenY - rect.top - pan.y) / scale;
+    const p = panRef.current;
+    const s = scaleRef.current;
+    const x = (screenX - rect.left - p.x) / s;
+    const y = (screenY - rect.top - p.y) / s;
     return { x, y };
-  }, [pan.x, pan.y, scale]);
+  }, []);
 
   const canvasToScreen = useCallback((canvasX: number, canvasY: number) => {
     if (!containerRef.current) return { x: 0, y: 0 };
     const rect = containerRef.current.getBoundingClientRect();
-    const x = canvasX * scale + pan.x + rect.left;
-    const y = canvasY * scale + pan.y + rect.top;
+    const p = panRef.current;
+    const s = scaleRef.current;
+    const x = canvasX * s + p.x + rect.left;
+    const y = canvasY * s + p.y + rect.top;
     return { x, y };
-  }, [pan.x, pan.y, scale]);
+  }, []);
 
   const isTouchHoldContextMenu = useCallback((e: React.MouseEvent) => {
     // Suppress if double-click/double-tap just happened (e.g. user double-tapped to edit text)
@@ -1599,16 +1742,18 @@ export const Canvas: React.FC<CanvasProps> = ({
     };
   }, [elements]);
 
-  const clampPan = useCallback((x: number, y: number, currentScale = scale) => {
+  getPanLimitsRef.current = getPanLimits;
+
+  const clampPan = useCallback((x: number, y: number, currentScale = scaleRef.current, round = true) => {
     if (!containerRef.current) return { x, y };
     const rect = containerRef.current.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return { x, y };
     const { panLimits } = getPanLimits(rect.width, rect.height, currentScale);
 
-    const clampedX = Math.round(Math.min(Math.max(x, panLimits.minPanX), panLimits.maxPanX));
-    const clampedY = Math.round(Math.min(Math.max(y, panLimits.minPanY), panLimits.maxPanY));
-    return { x: clampedX, y: clampedY };
-  }, [getPanLimits, scale]);
+    const clampedX = Math.min(Math.max(x, panLimits.minPanX), panLimits.maxPanX);
+    const clampedY = Math.min(Math.max(y, panLimits.minPanY), panLimits.maxPanY);
+    return round ? { x: Math.round(clampedX), y: Math.round(clampedY) } : { x: clampedX, y: clampedY };
+  }, [getPanLimits]);
 
   const computeZoomPan = useCallback((
     newScale: number,
@@ -1621,8 +1766,9 @@ export const Canvas: React.FC<CanvasProps> = ({
     const canvasY = (anchor.y - basePan.y) / baseScale;
 
     // Focal pan that keeps the canvas point exactly under anchor at newScale
-    const focalPanX = Math.round(anchor.x - canvasX * newScale);
-    const focalPanY = Math.round(anchor.y - canvasY * newScale);
+    // Kept sub-pixel: rounding here makes content wobble by up to 0.5px per frame while zooming.
+    const focalPanX = anchor.x - canvasX * newScale;
+    const focalPanY = anchor.y - canvasY * newScale;
 
     if (!containerRef.current) return { x: focalPanX, y: focalPanY };
     const rect = containerRef.current.getBoundingClientRect();
@@ -1640,13 +1786,13 @@ export const Canvas: React.FC<CanvasProps> = ({
       if (newScale < minScale + 0.05) {
         const t = (minScale + 0.05 - newScale) / 0.05;
         const smoothT = t * t * (3 - 2 * t);
-        const targetX = Math.round(focalPanX + (centerPan.x - focalPanX) * smoothT);
-        const targetY = Math.round(focalPanY + (centerPan.y - focalPanY) * smoothT);
-        return clampPan(targetX, targetY, newScale);
+        const targetX = focalPanX + (centerPan.x - focalPanX) * smoothT;
+        const targetY = focalPanY + (centerPan.y - focalPanY) * smoothT;
+        return clampPan(targetX, targetY, newScale, false);
       }
     }
 
-    return clampPan(focalPanX, focalPanY, newScale);
+    return clampPan(focalPanX, focalPanY, newScale, false);
   }, [clampPan, getPanLimits]);
 
   // Synchronize dynamic minScale with App and re-center when elements change while fully zoomed out
@@ -1698,7 +1844,10 @@ export const Canvas: React.FC<CanvasProps> = ({
         if (containerRef.current) {
           const rect = containerRef.current.getBoundingClientRect();
           const anchor = { x: rect.width / 2, y: rect.height / 2 };
-          setPan((prev) => computeZoomPan(scale, anchor, prev, oldScale));
+          setPan((prev) => {
+            const p = computeZoomPan(scale, anchor, prev, oldScale);
+            return { x: Math.round(p.x), y: Math.round(p.y) };
+          });
         }
       }
     }
@@ -1720,6 +1869,12 @@ export const Canvas: React.FC<CanvasProps> = ({
     return () => {
       if (zoomRafRef.current) {
         cancelAnimationFrame(zoomRafRef.current);
+      }
+      if (wheelPanRafRef.current) {
+        cancelAnimationFrame(wheelPanRafRef.current);
+      }
+      if (liveCommitTimerRef.current !== null) {
+        clearTimeout(liveCommitTimerRef.current);
       }
       if (zoomOsdTimerRef.current !== null) {
         clearTimeout(zoomOsdTimerRef.current);
@@ -1823,9 +1978,10 @@ export const Canvas: React.FC<CanvasProps> = ({
   const handleScrollbarMouseDown = useCallback((axis: 'h' | 'v', e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
+    stopViewAnimationsRef.current();
     if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
-    const { panLimits } = getPanLimits(rect.width, rect.height, scale);
+    const { panLimits } = getPanLimits(rect.width, rect.height, scaleRef.current);
 
     if (axis === 'h') {
       const trackLength = rect.width;
@@ -1836,12 +1992,12 @@ export const Canvas: React.FC<CanvasProps> = ({
       const availableTrack = Math.max(trackLength - thumbLength, 1);
 
       const isThumb = (e.target as HTMLElement).classList.contains('canvas-scrollbar-thumb');
-      let startPan = pan.x;
+      let startPan = panRef.current.x;
       if (!isThumb) {
         const trackRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
         const clickOffset = Math.max(0, Math.min(availableTrack, e.clientX - trackRect.left - thumbLength / 2));
         const targetProgress = clickOffset / availableTrack;
-        startPan = clampPan(panLimits.maxPanX - targetProgress * totalPanTravel, pan.y).x;
+        startPan = clampPan(panLimits.maxPanX - targetProgress * totalPanTravel, panRef.current.y).x;
         setPan((prev) => ({ ...prev, x: startPan }));
       }
 
@@ -1861,12 +2017,12 @@ export const Canvas: React.FC<CanvasProps> = ({
       const availableTrack = Math.max(trackLength - thumbLength, 1);
 
       const isThumb = (e.target as HTMLElement).classList.contains('canvas-scrollbar-thumb');
-      let startPan = pan.y;
+      let startPan = panRef.current.y;
       if (!isThumb) {
         const trackRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
         const clickOffset = Math.max(0, Math.min(availableTrack, e.clientY - trackRect.top - thumbLength / 2));
         const targetProgress = clickOffset / availableTrack;
-        startPan = clampPan(pan.x, panLimits.maxPanY - targetProgress * totalPanTravel).y;
+        startPan = clampPan(panRef.current.x, panLimits.maxPanY - targetProgress * totalPanTravel).y;
         setPan((prev) => ({ ...prev, y: startPan }));
       }
 
@@ -1878,7 +2034,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         maxPanTravel: totalPanTravel,
       };
     }
-  }, [getPanLimits, pan.x, pan.y, scale, clampPan]);
+  }, [getPanLimits, clampPan]);
 
   const computeLineEndpoint = useCallback((lineEl: Element, content: Record<string, any>, isStart: boolean) => {
     const targetId = isStart ? content.start_target_id : content.end_target_id;
@@ -1993,11 +2149,14 @@ export const Canvas: React.FC<CanvasProps> = ({
     return { main, startSegment, endSegment, vertex, p0, p2 };
   }, []);
 
-  const runZoomAnimationTick = useCallback(() => {
+  const lastZoomTickTimeRef = useRef<number | null>(null);
+  const runZoomAnimationTick = useCallback((now: number = performance.now()) => {
     if (targetScaleRef.current === null || !containerRef.current) {
       zoomRafRef.current = null;
       isZoomingRef.current = false;
       zoomOriginRef.current = null;
+      lastZoomTickTimeRef.current = null;
+      commitLiveView();
       return;
     }
 
@@ -2014,14 +2173,11 @@ export const Canvas: React.FC<CanvasProps> = ({
       targetScaleRef.current = null;
       zoomRafRef.current = null;
       zoomOriginRef.current = null;
+      lastZoomTickTimeRef.current = null;
 
       const finalPan = computeZoomPan(finalScale, anchor, origin.pan, origin.scale);
-
-      scaleRef.current = finalScale;
-      panRef.current = finalPan;
-      lastInternalScaleSetRef.current = finalScale;
-      onSetScale(Number(finalScale.toFixed(3)));
-      setPan(finalPan);
+      applyLiveView(finalPan, finalScale);
+      commitLiveView();
       triggerZoomOsd(finalScale);
 
       requestAnimationFrame(() => {
@@ -2030,22 +2186,80 @@ export const Canvas: React.FC<CanvasProps> = ({
       return;
     }
 
-    // Spring/lerp interpolation factor: 0.22 per frame delivers silky smooth easing
-    const LERP = 0.22;
-    const nextScale = currentScale + diff * LERP;
+    // Time-based exponential easing (~70ms time constant) so the zoom speed is identical
+    // regardless of frame rate or dropped frames.
+    const last = lastZoomTickTimeRef.current ?? (now - 16.7);
+    const dt = Math.min(64, Math.max(1, now - last));
+    lastZoomTickTimeRef.current = now;
+    const alpha = 1 - Math.exp(-dt / 70);
+    const nextScale = currentScale + diff * alpha;
     const nextPan = computeZoomPan(nextScale, anchor, origin.pan, origin.scale);
 
-    scaleRef.current = nextScale;
-    panRef.current = nextPan;
-    lastInternalScaleSetRef.current = nextScale;
-    onSetScale(Number(nextScale.toFixed(3)));
-    setPan(nextPan);
-    triggerZoomOsd(nextScale);
+    applyLiveView(nextPan, nextScale);
 
     zoomRafRef.current = requestAnimationFrame(runZoomAnimationTick);
-  }, [computeZoomPan, onSetScale, triggerZoomOsd]);
+  }, [computeZoomPan, applyLiveView, commitLiveView, triggerZoomOsd]);
 
-  const handleWheel = useCallback((e: React.WheelEvent) => {
+  /** Cancels an in-flight wheel zoom, keeping wherever it got to. */
+  const stopZoomAnimation = useCallback(() => {
+    if (zoomRafRef.current) {
+      cancelAnimationFrame(zoomRafRef.current);
+      zoomRafRef.current = null;
+    }
+    targetScaleRef.current = null;
+    zoomOriginRef.current = null;
+    lastZoomTickTimeRef.current = null;
+    isZoomingRef.current = false;
+  }, []);
+
+  // Smooth wheel panning (mouse wheels move in big steps; glide between them).
+  const wheelPanTargetRef = useRef<{ x: number; y: number } | null>(null);
+  const wheelPanRafRef = useRef<number | null>(null);
+  const lastWheelPanTickRef = useRef<number | null>(null);
+
+  const stopWheelPanAnimation = useCallback(() => {
+    if (wheelPanRafRef.current) {
+      cancelAnimationFrame(wheelPanRafRef.current);
+      wheelPanRafRef.current = null;
+    }
+    wheelPanTargetRef.current = null;
+    lastWheelPanTickRef.current = null;
+  }, []);
+
+  const runWheelPanTick = useCallback((now: number) => {
+    const target = wheelPanTargetRef.current;
+    if (!target) {
+      wheelPanRafRef.current = null;
+      return;
+    }
+    const cur = panRef.current;
+    const last = lastWheelPanTickRef.current ?? (now - 16.7);
+    const dt = Math.min(64, Math.max(1, now - last));
+    lastWheelPanTickRef.current = now;
+    const alpha = 1 - Math.exp(-dt / 60);
+    const nx = cur.x + (target.x - cur.x) * alpha;
+    const ny = cur.y + (target.y - cur.y) * alpha;
+    if (Math.abs(target.x - nx) < 0.5 && Math.abs(target.y - ny) < 0.5) {
+      applyLiveView(target, scaleRef.current);
+      wheelPanTargetRef.current = null;
+      wheelPanRafRef.current = null;
+      lastWheelPanTickRef.current = null;
+      commitLiveView();
+      return;
+    }
+    applyLiveView({ x: nx, y: ny }, scaleRef.current);
+    wheelPanRafRef.current = requestAnimationFrame(runWheelPanTick);
+  }, [applyLiveView, commitLiveView]);
+
+  /** Stops every view animation and commits the current view to React state. */
+  const stopViewAnimations = useCallback(() => {
+    stopZoomAnimation();
+    stopWheelPanAnimation();
+    commitLiveView();
+  }, [stopZoomAnimation, stopWheelPanAnimation, commitLiveView]);
+  stopViewAnimationsRef.current = stopViewAnimations;
+
+  const handleWheel = useCallback((e: WheelEvent | React.WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       if (!containerRef.current) return;
@@ -2089,6 +2303,13 @@ export const Canvas: React.FC<CanvasProps> = ({
       targetScaleRef.current = newTarget;
       zoomAnchorRef.current = { x: mouseX, y: mouseY };
 
+      // A zoom takes over from any wheel-pan glide; the zoom commits when it settles.
+      stopWheelPanAnimation();
+      if (liveCommitTimerRef.current !== null) {
+        clearTimeout(liveCommitTimerRef.current);
+        liveCommitTimerRef.current = null;
+      }
+
       // Initialize or update zoom origin relative to current state
       zoomOriginRef.current = {
         scale: scaleRef.current,
@@ -2104,19 +2325,55 @@ export const Canvas: React.FC<CanvasProps> = ({
       }
     } else {
       e.preventDefault();
-      if (zoomRafRef.current) {
-        cancelAnimationFrame(zoomRafRef.current);
-        zoomRafRef.current = null;
-        targetScaleRef.current = null;
-        zoomOriginRef.current = null;
-        isZoomingRef.current = false;
-      }
+      stopZoomAnimation();
       if (!isTouchPrimary() && !isPhoneScreen() && scaleRef.current <= minScaleRef.current + 0.005) {
+        stopWheelPanAnimation();
+        commitLiveView();
         return;
       }
-      setPan((prev) => clampPan(prev.x - e.deltaX, prev.y - e.deltaY));
+
+      // Normalise line/page based deltas to pixels.
+      let dx = e.deltaX;
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) { dx *= 40; dy *= 40; }
+      else if (e.deltaMode === 2 && containerRef.current) {
+        const r = containerRef.current.getBoundingClientRect();
+        dx *= r.width; dy *= r.height;
+      }
+      // Shift + mouse wheel scrolls horizontally.
+      if (e.shiftKey && dx === 0) { dx = dy; dy = 0; }
+
+      // Classic mouse wheels send big discrete steps (usually ~100px); trackpads send a
+      // stream of small deltas. Glide for the former, follow 1:1 for the latter.
+      const isDiscreteWheel = e.deltaMode !== 0 || (dx === 0 && Math.abs(dy) >= 50 && Number.isInteger(dy));
+      if (!isDiscreteWheel) {
+        stopWheelPanAnimation();
+        const s = scaleRef.current;
+        applyLiveView(clampPan(panRef.current.x - dx, panRef.current.y - dy, s, false), s);
+        scheduleLiveCommit();
+        return;
+      }
+
+      const base = wheelPanTargetRef.current ?? panRef.current;
+      wheelPanTargetRef.current = clampPan(base.x - dx, base.y - dy, scaleRef.current, false);
+      if (!wheelPanRafRef.current) {
+        lastWheelPanTickRef.current = null;
+        wheelPanRafRef.current = requestAnimationFrame(runWheelPanTick);
+      }
     }
-  }, [clampPan, runZoomAnimationTick, triggerZoomOsd]);
+  }, [clampPan, runZoomAnimationTick, triggerZoomOsd, applyLiveView, scheduleLiveCommit, commitLiveView, stopZoomAnimation, stopWheelPanAnimation, runWheelPanTick]);
+
+  // React registers wheel listeners as passive, which silently ignores preventDefault().
+  // Attach natively so Ctrl+wheel zoom and wheel panning never scroll/zoom the webview.
+  const handleWheelRef = useRef(handleWheel);
+  handleWheelRef.current = handleWheel;
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const onWheel = (e: WheelEvent) => handleWheelRef.current(e);
+    container.addEventListener('wheel', onWheel, { passive: false });
+    return () => container.removeEventListener('wheel', onWheel);
+  }, []);
 
   const handlePointerDown = (e: React.PointerEvent | React.MouseEvent) => {
     if ((e as any).pointerType === 'touch' || (e as any).pointerType === 'pen' || 'touches' in e) {
@@ -2128,13 +2385,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
     lastCanvasDownTimeRef.current = nowDown;
 
-    if (zoomRafRef.current) {
-      cancelAnimationFrame(zoomRafRef.current);
-      zoomRafRef.current = null;
-      targetScaleRef.current = null;
-      zoomOriginRef.current = null;
-      isZoomingRef.current = false;
-    }
+    stopViewAnimations();
     if (Date.now() - lastPinchEndTimeRef.current < 300 || pinchStateRef.current || pointersRef.current.size >= 2) {
       return;
     }
@@ -2261,7 +2512,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         }
 
         // Set up pan start reference (stylus or finger dragging will pan the canvas)
-        panStartRef.current = { x: e.clientX, y: e.clientY, startPanX: pan.x, startPanY: pan.y };
+        panStartRef.current = { x: e.clientX, y: e.clientY, startPanX: panRef.current.x, startPanY: panRef.current.y };
         touchHoldStartPosRef.current = { clientX: e.clientX, clientY: e.clientY };
         isTouchSelectingRef.current = false;
 
@@ -2340,7 +2591,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         e.preventDefault();
         isPanningRef.current = true;
         setIsPanning(true);
-        panStartRef.current = { x: e.clientX, y: e.clientY, startPanX: pan.x, startPanY: pan.y };
+        panStartRef.current = { x: e.clientX, y: e.clientY, startPanX: panRef.current.x, startPanY: panRef.current.y };
         return;
       }
 
@@ -2731,15 +2982,9 @@ export const Canvas: React.FC<CanvasProps> = ({
           newScale = 1.0;
         }
 
-        const focalPanX = Math.round(currentMidX - focalCanvasX * newScale);
-        const focalPanY = Math.round(currentMidY - focalCanvasY * newScale);
-        const nextPan = clampPan(focalPanX, focalPanY, newScale);
-
-        scaleRef.current = newScale;
-        panRef.current = nextPan;
-        lastInternalScaleSetRef.current = newScale;
-        onSetScale(newScale);
-        setPan(nextPan);
+        const nextPan = clampPan(currentMidX - focalCanvasX * newScale, currentMidY - focalCanvasY * newScale, newScale, false);
+        applyLiveView(nextPan, newScale);
+        scheduleLiveCommit(250);
         triggerZoomOsd(newScale);
       }
       return;
@@ -2803,7 +3048,8 @@ export const Canvas: React.FC<CanvasProps> = ({
       }
       const dx = e.clientX - panStartRef.current.x;
       const dy = e.clientY - panStartRef.current.y;
-      setPan(clampPan(panStartRef.current.startPanX + dx, panStartRef.current.startPanY + dy));
+      applyLiveView(clampPan(panStartRef.current.startPanX + dx, panStartRef.current.startPanY + dy), scaleRef.current);
+      scheduleLiveCommit(200);
       return;
     }
 
@@ -3807,12 +4053,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           headerResizeRef.current = null;
           setHeaderResize(null);
         }
-        if (zoomRafRef.current) {
-          cancelAnimationFrame(zoomRafRef.current);
-          zoomRafRef.current = null;
-          targetScaleRef.current = null;
-          isZoomingRef.current = false;
-        }
+        stopViewAnimations();
         setIsPanning(false);
 
         const t0 = e.touches[0];
@@ -3883,15 +4124,9 @@ export const Canvas: React.FC<CanvasProps> = ({
 
           // Exact focal pan: the canvas point (focalCanvasX, focalCanvasY) remains locked
           // right under (currentMidX, currentMidY) throughout pinch in and pinch out!
-          const focalPanX = Math.round(currentMidX - focalCanvasX * newScale);
-          const focalPanY = Math.round(currentMidY - focalCanvasY * newScale);
-          const nextPan = clampPan(focalPanX, focalPanY, newScale);
-
-          scaleRef.current = newScale;
-          panRef.current = nextPan;
-          lastInternalScaleSetRef.current = newScale;
-          onSetScale(newScale);
-          setPan(nextPan);
+          const nextPan = clampPan(currentMidX - focalCanvasX * newScale, currentMidY - focalCanvasY * newScale, newScale, false);
+          applyLiveView(nextPan, newScale);
+          scheduleLiveCommit(250);
           triggerZoomOsd(newScale);
         }
       }
@@ -3923,6 +4158,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         if (pinchStateRef.current) {
           lastPinchEndTimeRef.current = Date.now();
           pinchStateRef.current = null;
+          commitLiveView();
         }
       }
     };
@@ -3938,7 +4174,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       container.removeEventListener('touchend', onTouchEnd);
       container.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [clampPan, onSetScale, onDragChange, screenToCanvas, onTwoFingerTap]);
+  }, [clampPan, onSetScale, onDragChange, screenToCanvas, onTwoFingerTap, applyLiveView, scheduleLiveCommit, commitLiveView, stopViewAnimations]);
 
   // Task 2.9: Soft Keyboard / VisualViewport handling for mobile text editing
   useEffect(() => {
@@ -4037,7 +4273,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       e.preventDefault();
       isPanningRef.current = true;
       setIsPanning(true);
-      panStartRef.current = { x: e.clientX, y: e.clientY, startPanX: pan.x, startPanY: pan.y };
+      panStartRef.current = { x: e.clientX, y: e.clientY, startPanX: panRef.current.x, startPanY: panRef.current.y };
       return;
     }
 
@@ -4047,7 +4283,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       e.preventDefault();
       isPanningRef.current = true;
       setIsPanning(true);
-      panStartRef.current = { x: e.clientX, y: e.clientY, startPanX: pan.x, startPanY: pan.y };
+      panStartRef.current = { x: e.clientX, y: e.clientY, startPanX: panRef.current.x, startPanY: panRef.current.y };
       return;
     }
 
@@ -4381,7 +4617,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       evt.stopPropagation();
       isPanningRef.current = true;
       setIsPanning(true);
-      panStartRef.current = { x: evt.clientX, y: evt.clientY, startPanX: pan.x, startPanY: pan.y };
+      panStartRef.current = { x: evt.clientX, y: evt.clientY, startPanX: panRef.current.x, startPanY: panRef.current.y };
       return;
     }
     if (evt.button === 1 || evt.buttons === 4) {
@@ -4390,7 +4626,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       evt.stopPropagation();
       isPanningRef.current = true;
       setIsPanning(true);
-      panStartRef.current = { x: evt.clientX, y: evt.clientY, startPanX: pan.x, startPanY: pan.y };
+      panStartRef.current = { x: evt.clientX, y: evt.clientY, startPanX: panRef.current.x, startPanY: panRef.current.y };
       return;
     }
     if ((evt.ctrlKey || evt.metaKey) && evt.button === 0) {
@@ -5721,22 +5957,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     height: Math.abs(selectionBox.currentY - selectionBox.startY)
   } : null;
 
-  // Mathematically locked, jitter-free antialiased dot grid
-  const BASE_GRID = 22;
-  const scaledGrid = BASE_GRID * scale;
-  // Account for radial-gradient centering at (scaledGrid/2, scaledGrid/2):
-  // (pan - scaledGrid / 2) places the dot at exactly (pan + k * scaledGrid), matching canvas coordinates 1:1!
-  const rawX = pan.x - scaledGrid / 2;
-  const rawY = pan.y - scaledGrid / 2;
-  const gridPosX = Number((((rawX % scaledGrid) + scaledGrid) % scaledGrid).toFixed(3));
-  const gridPosY = Number((((rawY % scaledGrid) + scaledGrid) % scaledGrid).toFixed(3));
-  const gridPatternSize = Number(scaledGrid.toFixed(3));
-
-  // Antialiased dot sizing with perceptual scaling
-  const dotRadius = Math.max(0.75, Math.min(1.35, 0.85 * Math.pow(scale, 0.35)));
-  // Smooth opacity falloff when zoomed out below 0.65x zoom to prevent high-frequency moiré noise
-  const fade = Math.min(1, Math.max(0, (scale - minScaleRef.current) / 0.35));
-  const dotAlpha = Number((0.14 * fade).toFixed(3));
+  const gridStyle = getGridStyle(pan.x, pan.y, scale, minScaleRef.current);
 
   return (
     <div
@@ -5744,7 +5965,6 @@ export const Canvas: React.FC<CanvasProps> = ({
       className={`canvas-viewport ${isSpacePressed ? 'space-pressed' : ''} ${isPanning ? 'is-panning' : ''}`}
       data-pan-x={pan.x}
       data-pan-y={pan.y}
-      onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onMouseDown={handlePointerDown}
       onDoubleClick={handleDoubleClick}
@@ -5761,17 +5981,13 @@ export const Canvas: React.FC<CanvasProps> = ({
       }}
     >
       <div
+        ref={gridRef}
         className="canvas-viewport-grid"
-        style={{
-          backgroundPosition: `${gridPosX}px ${gridPosY}px`,
-          backgroundSize: `${gridPatternSize}px ${gridPatternSize}px`,
-          backgroundImage: dotAlpha > 0.005
-            ? `radial-gradient(circle, rgba(255, 255, 255, ${dotAlpha}) ${dotRadius.toFixed(2)}px, rgba(255, 255, 255, 0) ${(dotRadius + 0.5).toFixed(2)}px)`
-            : 'none',
-        }}
+        style={gridStyle}
       />
 
       <div
+        ref={planeRef}
         className="canvas-plane"
         style={{
           transform: `translate(${Math.round(pan.x)}px, ${Math.round(pan.y)}px) scale(${scale})`,
@@ -6219,6 +6435,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           onMouseDown={(e) => handleScrollbarMouseDown('h', e)}
         >
           <div
+            ref={hThumbRef}
             className={`canvas-scrollbar-thumb ${scrollbarDragRef.current?.axis === 'h' ? 'dragging' : ''}`}
             style={{
               left: `${scrollbarMetrics.thumbLeftPct}%`,
@@ -6235,6 +6452,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           onMouseDown={(e) => handleScrollbarMouseDown('v', e)}
         >
           <div
+            ref={vThumbRef}
             className={`canvas-scrollbar-thumb ${scrollbarDragRef.current?.axis === 'v' ? 'dragging' : ''}`}
             style={{
               top: `${scrollbarMetrics.thumbTopPct}%`,
@@ -6247,10 +6465,11 @@ export const Canvas: React.FC<CanvasProps> = ({
 
       {/* FLOATING ZOOM LEVEL OSD PILL */}
       <div
-        className={`canvas-zoom-osd ${zoomOsd.visible ? 'visible' : ''}`}
+        ref={zoomOsdRef}
+        className="canvas-zoom-osd"
         aria-live="polite"
       >
-        <span className="canvas-zoom-osd-val">{Math.round(zoomOsd.scale * 100)}%</span>
+        <span ref={zoomOsdValRef} className="canvas-zoom-osd-val" />
       </div>
 
       <UnsortedDrawer

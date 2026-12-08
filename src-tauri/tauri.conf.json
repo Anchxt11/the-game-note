@@ -13,8 +13,9 @@
     "windows": [
       {
         "title": "Game-Note",
-        "width": 2560,
-        "height": 1440,
+        "width": 1440,
+        "height": 900,
+        "center": true,
         "minWidth": 800,
         "minHeight": 600,
         "resizable": true,
