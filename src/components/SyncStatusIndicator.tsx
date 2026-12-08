@@ -1,16 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  RefreshCw, 
-  CheckCircle2, 
-  AlertCircle, 
-  Cloud, 
-  Wifi, 
-  WifiOff, 
-  Settings as SettingsIcon,
-  ChevronDown
-} from 'lucide-react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import { RefreshCw, Settings as SettingsIcon, ChevronDown, Smartphone } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { syncService, SyncStatus } from '../services/ipc';
+import { SyncPortal, useEscapeKey, formatLastSynced, getSyncSummary, transportLabel } from './sync/SyncUi';
 
 interface SyncStatusIndicatorProps {
   onOpenSettings: () => void;
@@ -18,47 +10,96 @@ interface SyncStatusIndicatorProps {
   dropdownAlign?: 'left' | 'right';
 }
 
-export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({ 
-  onOpenSettings, 
+const POPOVER_GAP = 6;
+const VIEWPORT_MARGIN = 12;
+
+export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
+  onOpenSettings,
   compact,
-  dropdownAlign = 'right' 
+  dropdownAlign = 'right',
 }) => {
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number; origin: 'top' | 'bottom' } | null>(null);
 
-  const fetchStatus = async () => {
+  const pillRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  const fetchStatus = useCallback(async () => {
     try {
-      const s = await syncService.getStatus();
-      setStatus(s);
+      setStatus(await syncService.getStatus());
     } catch (e) {
       console.error('Failed to get sync status:', e);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchStatus();
-
-    // Poll periodically every 15s in foreground
     const interval = setInterval(fetchStatus, 15000);
 
-    // Listen for live status events from backend
     let unlistenStatus: (() => void) | undefined;
+    let disposed = false;
     listen<SyncStatus>('sync-status-changed', (event) => {
-      if (event.payload) {
-        setStatus(event.payload);
-      } else {
-        fetchStatus();
-      }
+      if (event.payload) setStatus(event.payload);
+      else fetchStatus();
     }).then((unsub) => {
-      unlistenStatus = unsub;
-    });
+      if (disposed) unsub();
+      else unlistenStatus = unsub;
+    }).catch(() => {});
 
     return () => {
+      disposed = true;
       clearInterval(interval);
       if (unlistenStatus) unlistenStatus();
     };
-  }, []);
+  }, [fetchStatus]);
+
+  // Refresh immediately when the dropdown opens so it never shows stale info.
+  useEffect(() => {
+    if (isOpen) fetchStatus();
+  }, [isOpen, fetchStatus]);
+
+  const close = useCallback(() => setIsOpen(false), []);
+  useEscapeKey(isOpen, close);
+
+  // Place the popover against the pill, flipping above it and clamping to the viewport
+  // when there isn't room. Fixed positioning + portal = never clipped by a top bar.
+  const positionPopover = useCallback(() => {
+    const pill = pillRef.current;
+    const pop = popoverRef.current;
+    if (!pill || !pop) return;
+    const r = pill.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const w = pop.offsetWidth;
+    const h = pop.offsetHeight;
+
+    let left = dropdownAlign === 'left' ? r.left : r.right - w;
+    left = Math.max(VIEWPORT_MARGIN, Math.min(left, vw - w - VIEWPORT_MARGIN));
+
+    const spaceBelow = vh - r.bottom - POPOVER_GAP - VIEWPORT_MARGIN;
+    const spaceAbove = r.top - POPOVER_GAP - VIEWPORT_MARGIN;
+    const placeAbove = h > spaceBelow && spaceAbove > spaceBelow;
+    let top = placeAbove ? r.top - POPOVER_GAP - h : r.bottom + POPOVER_GAP;
+    top = Math.max(VIEWPORT_MARGIN, Math.min(top, vh - h - VIEWPORT_MARGIN));
+
+    setPopoverPos({ top, left, origin: placeAbove ? 'bottom' : 'top' });
+  }, [dropdownAlign]);
+
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      setPopoverPos(null);
+      return;
+    }
+    positionPopover();
+    window.addEventListener('resize', positionPopover);
+    window.visualViewport?.addEventListener('resize', positionPopover);
+    return () => {
+      window.removeEventListener('resize', positionPopover);
+      window.visualViewport?.removeEventListener('resize', positionPopover);
+    };
+  }, [isOpen, positionPopover, status]);
 
   const handleManualSync = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -74,253 +115,124 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     }
   };
 
-  const getStatusDisplay = () => {
-    if (isSyncing || status?.state === 'syncing') {
-      return {
-        icon: <RefreshCw size={14} className="spin-sync-icon" color="#fbbf24" />,
-        text: 'Syncing...',
-        color: '#fbbf24',
-        type: 'syncing',
-      };
-    }
-
-    if (status?.last_error) {
-      return {
-        icon: <AlertCircle size={14} color="#f97316" />,
-        text: 'Attention needed',
-        color: '#f97316',
-        type: 'error',
-      };
-    }
-
-    if (status?.active_transport === 'mailbox') {
-      return {
-        icon: <Cloud size={14} color="#38bdf8" />,
-        text: 'Mailbox synced',
-        color: '#38bdf8',
-        type: 'mailbox',
-      };
-    }
-
-    if (status?.peers && status.peers.length > 0) {
-      const anyConnected = status.peers.some((p) => p.active_transport);
-      if (anyConnected || status.pending_local_changes === 0) {
-        return {
-          icon: <CheckCircle2 size={14} color="#4ade80" />,
-          text: status.pending_local_changes > 0 ? `${status.pending_local_changes} local` : 'Up to date',
-          color: '#4ade80',
-          type: 'online',
-        };
-      }
-    }
-
-    if (status?.pending_local_changes && status.pending_local_changes > 0) {
-      return {
-        icon: <WifiOff size={14} color="#94a3b8" />,
-        text: `${status.pending_local_changes} unsynced`,
-        color: '#94a3b8',
-        type: 'offline_pending',
-      };
-    }
-
-    return {
-      icon: <Wifi size={14} color="#94a3b8" />,
-      text: 'Sync ready',
-      color: '#94a3b8',
-      type: 'idle',
-    };
-  };
-
-  const formatLastSynced = (timestamp: number | null) => {
-    if (!timestamp) return 'Never';
-    const elapsedSeconds = Math.floor((Date.now() - timestamp) / 1000);
-    if (elapsedSeconds < 10) return 'Just now';
-    if (elapsedSeconds < 60) return `${elapsedSeconds}s ago`;
-    const elapsedMinutes = Math.floor(elapsedSeconds / 60);
-    if (elapsedMinutes < 60) return `${elapsedMinutes}m ago`;
-    const elapsedHours = Math.floor(elapsedMinutes / 60);
-    return `${elapsedHours}h ago`;
-  };
-
-  const display = getStatusDisplay();
+  const summary = getSyncSummary(status, isSyncing);
+  const peers = status?.peers || [];
+  const hasOfflinePeers = peers.some((p) => !p.active_transport);
 
   return (
     <div className="sync-status-indicator-container" style={{ position: 'relative' }}>
       <button
-        className="sync-status-pill"
-        onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-        title="Sync Status & Settings"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '6px',
-          background: 'rgba(255, 255, 255, 0.05)',
-          border: `1px solid rgba(255, 255, 255, 0.1)`,
-          borderRadius: '20px',
-          padding: '4px 10px',
-          fontSize: '12px',
-          fontWeight: 500,
-          color: '#e2e8f0',
-          cursor: 'pointer',
-          transition: 'all 0.15s ease',
-        }}
+        ref={pillRef}
+        type="button"
+        className={`sync-status-pill ${isOpen ? 'open' : ''}`}
+        onClick={() => setIsOpen((v) => !v)}
+        title={`Sync: ${summary.label}`}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
       >
-        {display.icon}
-        {!compact && <span>{display.text}</span>}
-        {!compact && <ChevronDown size={12} style={{ opacity: 0.6 }} />}
+        {summary.tone === 'syncing'
+          ? <RefreshCw size={13} className="spin-sync-icon" color="var(--gn-sync-warn)" />
+          : <span className={`gn-sync-dot ${summary.tone}`} />}
+        {!compact && <span>{summary.label}</span>}
+        {!compact && <ChevronDown size={12} className="gn-sync-chevron" />}
       </button>
 
-      {isDropdownOpen && (
-        <>
+      {isOpen && (
+        <SyncPortal>
           <div
-            className="sync-status-backdrop"
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 998,
-            }}
-            onClick={() => setIsDropdownOpen(false)}
+            className="gn-sync-popover-backdrop"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); close(); }}
           />
           <div
-            className="sync-status-dropdown"
+            ref={popoverRef}
+            className="gn-sync-popover"
+            role="dialog"
+            aria-label="Sync status"
             style={{
-              position: 'absolute',
-              top: '100%',
-              ...(dropdownAlign === 'left' ? { left: 0 } : { right: 0 }),
-              marginTop: '6px',
-              width: '260px',
-              maxWidth: 'calc(100vw - 28px)',
-              background: '#1a1a1d',
-              border: '1px solid rgba(255, 255, 255, 0.12)',
-              borderRadius: '10px',
-              padding: '12px',
-              boxShadow: '0 10px 25px rgba(0, 0, 0, 0.5)',
-              zIndex: 999,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '10px',
-              color: '#f8fafc',
+              top: popoverPos?.top ?? -9999,
+              left: popoverPos?.left ?? -9999,
+              visibility: popoverPos ? 'visible' : 'hidden',
+              transformOrigin: popoverPos?.origin === 'bottom' ? 'bottom center' : 'top center',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: '13px', fontWeight: 600 }}>Sync Status</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {status?.peers && status.peers.some((p) => !p.active_transport) && (
+            <div className="gn-sync-popover-header">
+              <div className="gn-sync-popover-status">
+                {summary.tone === 'syncing'
+                  ? <RefreshCw size={13} className="spin-sync-icon" color="var(--gn-sync-warn)" />
+                  : <span className={`gn-sync-dot ${summary.tone}`} />}
+                <span className="gn-sync-popover-title">{summary.label}</span>
+              </div>
+              <span className="gn-sync-popover-time">
+                {formatLastSynced(status?.last_synced_at)}
+              </span>
+            </div>
+
+            {status?.last_error && (
+              <div style={{ padding: '10px 14px 0' }}>
+                <div className="gn-sync-notice error">{status.last_error}</div>
+              </div>
+            )}
+
+            <div className="gn-sync-popover-body">
+              {peers.length > 0 ? (
+                peers.map((p) => (
+                  <div key={p.peer_id} className="gn-sync-popover-row">
+                    <span className="gn-sync-popover-row-name">
+                      <Smartphone size={14} style={{ flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.name || 'Device'}</span>
+                    </span>
+                    <span className={`gn-sync-popover-row-state ${p.active_transport ? 'ok' : ''}`}>
+                      {transportLabel(p.active_transport)}
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <div className="gn-sync-popover-empty">No devices paired yet.</div>
+              )}
+              {hasOfflinePeers && (
+                <div style={{ padding: '4px 14px 2px' }}>
                   <button
+                    type="button"
+                    className="gn-sync-link-btn"
                     onClick={async (e) => {
                       e.stopPropagation();
                       await syncService.clearInactivePeers().catch(() => {});
                       await fetchStatus();
                     }}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      color: '#94a3b8',
-                      fontSize: '11px',
-                      cursor: 'pointer',
-                      padding: 0,
-                      textDecoration: 'underline',
-                    }}
-                    title="Remove offline peers from list"
+                    title="Remove offline devices from this list"
                   >
-                    Clear Offline
+                    Clear offline devices
                   </button>
-                )}
-                <span style={{ fontSize: '11px', color: '#94a3b8' }}>
-                  {formatLastSynced(status?.last_synced_at || null)}
-                </span>
-              </div>
-            </div>
-
-            {status?.last_error && (
-              <div
-                style={{
-                  background: 'rgba(239, 68, 68, 0.15)',
-                  border: '1px solid rgba(239, 68, 68, 0.3)',
-                  borderRadius: '6px',
-                  padding: '6px 8px',
-                  fontSize: '11px',
-                  color: '#fca5a5',
-                  wordBreak: 'break-word',
-                }}
-              >
-                {status.last_error}
-              </div>
-            )}
-
-            <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-              {status?.peers && status.peers.length > 0 ? (
-                <div>
-                  {status.peers.map((p) => (
-                    <div
-                      key={p.peer_id}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        padding: '4px 0',
-                        borderBottom: '1px solid rgba(255,255,255,0.05)',
-                      }}
-                    >
-                      <span style={{ color: '#cbd5e1' }}>{p.name}</span>
-                      <span style={{ textTransform: 'capitalize', color: p.active_transport ? '#4ade80' : '#64748b' }}>
-                        {p.active_transport || 'Offline'}
-                      </span>
-                    </div>
-                  ))}
                 </div>
-              ) : (
-                <div>No devices paired yet</div>
               )}
             </div>
 
-            <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+            <div className="gn-sync-popover-footer">
               <button
+                type="button"
+                className="gn-sync-btn primary grow"
                 onClick={handleManualSync}
                 disabled={isSyncing}
-                style={{
-                  flex: 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  background: '#2563eb',
-                  border: 'none',
-                  borderRadius: '6px',
-                  padding: '6px 10px',
-                  fontSize: '12px',
-                  fontWeight: 500,
-                  color: '#fff',
-                  cursor: isSyncing ? 'not-allowed' : 'pointer',
-                  opacity: isSyncing ? 0.7 : 1,
-                }}
               >
                 <RefreshCw size={13} className={isSyncing ? 'spin-sync-icon' : ''} />
-                <span>Sync Now</span>
+                <span>{isSyncing ? 'Syncing…' : 'Sync now'}</span>
               </button>
-
               <button
+                type="button"
+                className="gn-sync-btn secondary"
                 onClick={() => {
-                  setIsDropdownOpen(false);
+                  setIsOpen(false);
                   onOpenSettings();
                 }}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  background: 'rgba(255, 255, 255, 0.08)',
-                  border: '1px solid rgba(255, 255, 255, 0.1)',
-                  borderRadius: '6px',
-                  padding: '6px 10px',
-                  color: '#cbd5e1',
-                  cursor: 'pointer',
-                }}
-                title="Open Settings"
+                title="Sync & device settings"
               >
                 <SettingsIcon size={14} />
+                <span>Settings</span>
               </button>
             </div>
           </div>
-        </>
+        </SyncPortal>
       )}
     </div>
   );

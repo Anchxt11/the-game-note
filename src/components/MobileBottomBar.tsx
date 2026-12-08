@@ -40,7 +40,10 @@ import {
   AlignCenter,
   Code,
   Upload,
-  RefreshCw
+  RefreshCw,
+  Variable as VariableIcon,
+  Spline,
+  Database,
 } from 'lucide-react';
 import { SyncStatusIndicator } from './SyncStatusIndicator';
 import { BoardIconPanel } from './BoardIconPanel';
@@ -301,6 +304,9 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
     { tool: 'image', label: 'Image', icon: <Camera size={20} /> },
     { tool: 'table', label: 'Table', icon: <TableIcon size={20} /> },
     { tool: 'line', label: 'Line', icon: <Minus size={20} /> },
+    { tool: 'variable', label: 'Variable', icon: <VariableIcon size={20} /> },
+    { tool: 'curve', label: 'Curve', icon: <Spline size={20} /> },
+    { tool: 'collection', label: 'Collection', icon: <Database size={20} /> },
   ];
 
   const handleToolPointerDown = (

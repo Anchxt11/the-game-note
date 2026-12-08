@@ -36,6 +36,32 @@ export const searchBoards = async (query: string): Promise<SearchResult[]> => {
   return await invoke<SearchResult[]>('search_boards', { query });
 };
 
+// ---------------------------------------------------------------------------
+// Local write queue
+//
+// Element/board writes are serialised so rapid edits (e.g. one write per keystroke)
+// can never land in the database out of order, and so the UI can tell when a local
+// write is still in flight. Background sync refreshes use this to avoid replacing
+// optimistic UI state with a database snapshot taken before the write landed.
+// ---------------------------------------------------------------------------
+let writeChain: Promise<unknown> = Promise.resolve();
+let pendingWrites = 0;
+let lastWriteSettledAt = 0;
+
+const queueWrite = <T>(task: () => Promise<T>): Promise<T> => {
+  pendingWrites++;
+  const run = writeChain.then(task, task);
+  writeChain = run.catch(() => undefined).finally(() => {
+    pendingWrites--;
+    lastWriteSettledAt = Date.now();
+  });
+  return run;
+};
+
+/** True while a local write is queued, or one settled within `graceMs`. */
+export const hasRecentLocalWrites = (graceMs = 400): boolean =>
+  pendingWrites > 0 || Date.now() - lastWriteSettledAt < graceMs;
+
 export const ipcService = {
   listBoards: async (parentId?: string | null): Promise<Board[]> => {
     return await invoke<Board[]>('list_boards', { parentId: parentId || null });
@@ -50,9 +76,14 @@ export const ipcService = {
     return await invoke<Element[]>('get_board_elements', { boardId: resolvedId });
   },
 
+  /** Elements of the given types from every board (design data is project-wide). */
+  getElementsByTypes: async (types: readonly string[]): Promise<Element[]> => {
+    return await invoke<Element[]>('get_elements_by_types', { types: [...types] });
+  },
+
   syncBoardState: async (boardId: string, elements: Element[]): Promise<void> => {
     const resolvedId = await resolveBoardId(boardId);
-    await invoke('sync_board_state', { boardId: resolvedId, elements });
+    await queueWrite(() => invoke('sync_board_state', { boardId: resolvedId, elements }));
   },
 
   // Creates a new element. If elementData already has an id (e.g. paste), it is preserved.
@@ -65,30 +96,30 @@ export const ipcService = {
       updated_at: now,
     } as Element;
     newElement.board_id = await resolveBoardId(newElement.board_id);
-    await invoke('create_element', { element: newElement });
+    await queueWrite(() => invoke('create_element', { element: newElement }));
     return newElement;
   },
 
   batchUpdateElementPositions: async (updates: ElementPositionUpdate[]): Promise<void> => {
     if (updates.length === 0) return;
-    await invoke('update_element_positions', { updates });
+    await queueWrite(() => invoke('update_element_positions', { updates }));
   },
 
   updateElementContent: async (id: string, content: Record<string, any>): Promise<void> => {
-    await invoke('update_element_content', { id, content });
+    await queueWrite(() => invoke('update_element_content', { id, content }));
   },
 
   updateElementStyle: async (id: string, style: Record<string, any>): Promise<void> => {
-    await invoke('update_element_style', { id, style });
+    await queueWrite(() => invoke('update_element_style', { id, style }));
   },
 
   updateElementBoardId: async (id: string, board_id: string): Promise<void> => {
     const resolvedId = await resolveBoardId(board_id);
-    await invoke('update_element_board_id', { id, boardId: resolvedId });
+    await queueWrite(() => invoke('update_element_board_id', { id, boardId: resolvedId }));
   },
 
   deleteElement: async (id: string): Promise<void> => {
-    await invoke('delete_element', { id });
+    await queueWrite(() => invoke('delete_element', { id }));
   },
 
   createBoard: async (title: string, parentId?: string | null, colorTheme?: string | null): Promise<Board> => {
@@ -102,7 +133,7 @@ export const ipcService = {
 
   updateBoard: async (boardId: string, title?: string, colorTheme?: string): Promise<Board> => {
     const resolvedId = await resolveBoardId(boardId);
-    return await invoke<Board>('update_board', { id: resolvedId, title, colorTheme });
+    return await queueWrite(() => invoke<Board>('update_board', { id: resolvedId, title, colorTheme }));
   },
 
   deleteBoard: async (id: string): Promise<void> => {

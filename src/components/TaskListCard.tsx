@@ -63,6 +63,30 @@ export const TaskListCard: React.FC<TaskListCardProps> = ({
 
   const cleanupListenersRef = useRef<(() => void) | null>(null);
 
+  // After adding/removing a task, move the caret to the right input once it has rendered.
+  const pendingFocusRef = useRef<{ id: string; caret: 'start' | 'end' } | null>(null);
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    const input = document.getElementById(`milanote-task-input-${pending.id}`) as HTMLInputElement | null;
+    if (!input) return;
+    pendingFocusRef.current = null;
+    input.focus();
+    const pos = pending.caret === 'start' ? 0 : input.value.length;
+    try { input.setSelectionRange(pos, pos); } catch { /* ignore */ }
+  });
+
+  const focusTask = (id: string, caret: 'start' | 'end') => {
+    pendingFocusRef.current = { id, caret };
+    const input = document.getElementById(`milanote-task-input-${id}`) as HTMLInputElement | null;
+    if (input) {
+      pendingFocusRef.current = null;
+      input.focus();
+      const pos = caret === 'start' ? 0 : input.value.length;
+      try { input.setSelectionRange(pos, pos); } catch { /* ignore */ }
+    }
+  };
+
   const endDragSession = useCallback(() => {
     if (cleanupListenersRef.current) {
       cleanupListenersRef.current();
@@ -343,6 +367,7 @@ export const TaskListCard: React.FC<TaskListCardProps> = ({
                 {item.is_checked && '✓'}
               </div>
               <input
+                id={`milanote-task-input-${item.id}`}
                 type="text"
                 className={`checklist-item-text ${item.is_checked ? 'checked-text' : ''}`}
                 value={item.text}
@@ -368,17 +393,30 @@ export const TaskListCard: React.FC<TaskListCardProps> = ({
                 }}
                 onKeyDown={(e) => {
                   e.stopPropagation();
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !(e.nativeEvent as KeyboardEvent).isComposing) {
                     e.preventDefault();
-                    const nextId = Date.now().toString();
-                    const lastKey = items.length > 0 ? (items[items.length - 1]?.order_index || null) : null;
+                    // Insert a new task directly below this one and move the caret into it.
+                    const nextId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+                      ? crypto.randomUUID()
+                      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+                    const prevKey = item.order_index || null;
+                    const nextKey = items[index + 1]?.order_index || null;
                     let newKey: string;
                     try {
-                      newKey = generateKeyBetween(lastKey, null);
+                      newKey = generateKeyBetween(prevKey, nextKey);
                     } catch {
-                      newKey = 'a0';
+                      try {
+                        newKey = generateKeyBetween(items[items.length - 1]?.order_index || null, null);
+                      } catch {
+                        newKey = 'a0';
+                      }
                     }
-                    const newItems = [...items, { id: nextId, text: '', is_checked: false, order_index: newKey }];
+                    const newItems = [
+                      ...items.slice(0, index + 1),
+                      { id: nextId, text: '', is_checked: false, order_index: newKey },
+                      ...items.slice(index + 1),
+                    ];
+                    pendingFocusRef.current = { id: nextId, caret: 'start' };
                     onContentChange(el.id, { ...el.content, items: newItems });
                   } else if (e.key === 'Backspace' && item.text === '' && items.length > 0) {
                     e.preventDefault();
@@ -386,8 +424,20 @@ export const TaskListCard: React.FC<TaskListCardProps> = ({
                     if (newItems.length === 0 && onDeleteElement) {
                       onDeleteElement(el.id);
                     } else {
+                      // Keep typing in the task above (or the new first task).
+                      const focusTarget = items[index - 1] || items[index + 1];
+                      if (focusTarget) pendingFocusRef.current = { id: focusTarget.id, caret: 'end' };
                       onContentChange(el.id, { ...el.content, items: newItems });
                     }
+                  } else if (e.key === 'ArrowUp' && index > 0) {
+                    e.preventDefault();
+                    focusTask(items[index - 1].id, 'end');
+                  } else if (e.key === 'ArrowDown' && index < items.length - 1) {
+                    e.preventDefault();
+                    focusTask(items[index + 1].id, 'end');
+                  } else if (e.key === 'Escape') {
+                    (e.currentTarget as HTMLInputElement).blur();
+                    onSetEditingElement(null);
                   }
                 }}
               />

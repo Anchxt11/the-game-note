@@ -27,6 +27,10 @@ pub enum ElementType {
     Comment,
     Table,
     Line,
+    Variable,
+    Curve,
+    Collection,
+    Record,
 }
 
 impl ElementType {
@@ -43,6 +47,10 @@ impl ElementType {
             Self::Comment => "comment",
             Self::Table => "table",
             Self::Line => "line",
+            Self::Variable => "variable",
+            Self::Curve => "curve",
+            Self::Collection => "collection",
+            Self::Record => "record",
         }
     }
 
@@ -59,6 +67,10 @@ impl ElementType {
             "comment" => Some(Self::Comment),
             "table" => Some(Self::Table),
             "line" => Some(Self::Line),
+            "variable" => Some(Self::Variable),
+            "curve" => Some(Self::Curve),
+            "collection" => Some(Self::Collection),
+            "record" => Some(Self::Record),
             _ => None,
         }
     }

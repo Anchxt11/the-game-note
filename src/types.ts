@@ -18,7 +18,11 @@ export type ElementType =
   | 'nested_board'
   | 'comment'
   | 'table'
-  | 'line';
+  | 'line'
+  | 'variable'
+  | 'curve'
+  | 'collection'
+  | 'record';
 
 export type CardColorTint =
   | 'charcoal'

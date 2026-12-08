@@ -11,20 +11,20 @@ import {
   CheckCircle,
   AlertTriangle,
   FileText,
-  Key,
   ShieldCheck,
   ChevronDown,
-  ChevronUp,
   Wifi,
   QrCode,
   Edit2,
   Check,
-  ArrowRight,
   RotateCcw,
+  Copy,
+  DatabaseBackup,
 } from 'lucide-react';
 import { syncService, ipcService, SyncConfig, PeerConfig, SyncStatus, BackupInfo } from '../services/ipc';
 import { PairingDialog } from './PairingDialog';
-import { isPhoneScreen, isTouchPrimary } from '../utils/platform';
+import { isPhoneScreen } from '../utils/platform';
+import { SyncPortal, SyncSwitch, useEscapeKey, formatLastSynced } from './sync/SyncUi';
 
 interface SyncSettingsModalProps {
   isOpen: boolean;
@@ -45,7 +45,10 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [restoringFilename, setRestoringFilename] = useState<string | null>(null);
-  const [backupNotice, setBackupNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  // Two-step in-app confirmation for restores (replaces the native window.confirm dialog).
+  const [confirmRestoreFilename, setConfirmRestoreFilename] = useState<string | null>(null);
+  const confirmRestoreTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{ type: 'success' | 'error' | 'warn'; message: string } | null>(null);
 
   // Device name edit
   const [isEditingName, setIsEditingName] = useState(false);
@@ -63,9 +66,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
   const [newPeerName, setNewPeerName] = useState('');
   const [newPeerSiteId, setNewPeerSiteId] = useState('');
   const [newPeerUrl, setNewPeerUrl] = useState('');
-  const [newPeerKind, setNewPeerKind] = useState<'lan'>('lan');
-  const [testingEndpoint, setTestingEndpoint] = useState<string | null>(null);
-  const [peerTestResult, setPeerTestResult] = useState<{ url: string; success: boolean; message: string } | null>(null);
+  const [newPeerKind] = useState<'lan'>('lan');
 
   // Diagnostics
   const [syncLog, setSyncLog] = useState<string | null>(null);
@@ -85,6 +86,13 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
       loadData();
     }
   }, [isOpen]);
+
+  useEffect(() => () => {
+    if (confirmRestoreTimerRef.current) clearTimeout(confirmRestoreTimerRef.current);
+  }, []);
+
+  // Escape closes the modal (the pairing dialog handles its own Escape while open).
+  useEscapeKey(isOpen && !isPairingOpen, onClose);
 
   const loadData = async () => {
     setLoading(true);
@@ -127,7 +135,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
       setBackupNotice(null);
       const b = await ipcService.createBackup('manual');
       await loadBackups();
-      setBackupNotice({ type: 'success', message: `Created backup snapshot: ${b.filename}` });
+      setBackupNotice({ type: 'success', message: `Backup created: ${b.filename}` });
       setTimeout(() => setBackupNotice(null), 4000);
     } catch (e: any) {
       setBackupNotice({ type: 'error', message: `Backup failed: ${e?.message || e}` });
@@ -137,16 +145,27 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
   };
 
   const handleRestoreBackup = async (filename: string) => {
-    const ok = window.confirm(
-      `Restoring from "${filename}" will overwrite your current active database with this snapshot.\n\nA safety backup (.bak) of your current database will be saved automatically first.\n\nDo you want to proceed?`
-    );
-    if (!ok) return;
+    if (confirmRestoreFilename !== filename) {
+      setConfirmRestoreFilename(filename);
+      setBackupNotice({
+        type: 'warn',
+        message: `Restoring "${filename}" replaces your current data with this snapshot. A safety backup is saved first. Press "Confirm" to continue.`,
+      });
+      if (confirmRestoreTimerRef.current) clearTimeout(confirmRestoreTimerRef.current);
+      confirmRestoreTimerRef.current = setTimeout(() => {
+        setConfirmRestoreFilename(null);
+        setBackupNotice(null);
+      }, 6000);
+      return;
+    }
+    if (confirmRestoreTimerRef.current) clearTimeout(confirmRestoreTimerRef.current);
+    setConfirmRestoreFilename(null);
 
     try {
       setRestoringFilename(filename);
       setBackupNotice(null);
       await ipcService.restoreBackup(filename);
-      setBackupNotice({ type: 'success', message: 'Restored successfully! Safety backup preserved.' });
+      setBackupNotice({ type: 'success', message: 'Restored. A safety backup of your previous data was kept.' });
       await loadBackups();
       onSyncApplied?.();
       setTimeout(() => setBackupNotice(null), 5000);
@@ -163,7 +182,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
       setMailboxStatus({
         tested: true,
         success: true,
-        message: `Connected (Seq #${res.latest_seq})`,
+        message: `Connected (seq #${res.latest_seq})`,
       });
     } catch (e: any) {
       setMailboxStatus({
@@ -217,7 +236,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
       setMailboxStatus({
         tested: true,
         success: true,
-        message: `Connected! Seq: #${res.latest_seq}, Registered: ${res.devices_count} devices`,
+        message: `Connected · seq #${res.latest_seq} · ${res.devices_count} devices registered`,
       });
     } catch (e: any) {
       setMailboxStatus({
@@ -247,17 +266,6 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
     setNewPeerUrl('');
   };
 
-  const formatLastSynced = (timestamp: number | null | undefined) => {
-    if (!timestamp) return 'Never';
-    const elapsedSeconds = Math.floor((Date.now() - timestamp) / 1000);
-    if (elapsedSeconds < 10) return 'Just now';
-    if (elapsedSeconds < 60) return `${elapsedSeconds}s ago`;
-    const elapsedMinutes = Math.floor(elapsedSeconds / 60);
-    if (elapsedMinutes < 60) return `${elapsedMinutes}m ago`;
-    const elapsedHours = Math.floor(elapsedMinutes / 60);
-    return `${elapsedHours}h ago`;
-  };
-
   if (!isOpen) return null;
 
   // Filter actual remote peers (exclude mailbox synthetic peer & deduplicate by peer_id)
@@ -270,1019 +278,504 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
     return true;
   });
   const isCloudRelayConnected = mailboxStatus?.success || status?.active_transport === 'mailbox';
+  const pending = status?.pending_local_changes || 0;
+
+  const heroTone = isSyncing ? 'syncing' : status?.last_error ? 'error' : isCloudRelayConnected || remotePeers.some((p) => p.active_transport) ? 'ok' : '';
+  const heroTitle = isSyncing
+    ? 'Syncing changes…'
+    : status?.last_error
+    ? 'Sync needs attention'
+    : isCloudRelayConnected
+    ? 'Cloud relay connected'
+    : remotePeers.some((p) => p.active_transport)
+    ? 'Connected over Wi-Fi'
+    : 'Ready to sync';
+
+  const ThisDeviceIcon = config?.role === 'hub' ? Laptop : isMobile ? Smartphone : Tablet;
 
   return (
-    <div className="sync-modal-backdrop" onClick={onClose}>
-      <div
-        className="sync-modal-window"
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          boxSizing: 'border-box',
-        }}
-      >
-        {/* Mobile Drag Handle */}
-        {isMobile && <div className="sync-bottom-sheet-drag-handle" />}
-
-        {/* Modal Header */}
+    <SyncPortal>
+      <div className="gn-sync-backdrop" onClick={onClose}>
         <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: isMobile ? '12px 20px 10px 20px' : '18px 24px 14px 24px',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-          }}
+          className="gn-sync-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="gn-sync-settings-title"
+          onClick={(e) => e.stopPropagation()}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div
-              style={{
-                width: '32px',
-                height: '32px',
-                borderRadius: '8px',
-                background: 'rgba(56, 189, 248, 0.15)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#38bdf8',
-              }}
-            >
-              <Cloud size={18} />
-            </div>
+          <div className="gn-sync-drag-handle" />
+
+          <div className="gn-sync-modal-header">
             <div>
-              <h2 style={{ fontSize: '16px', fontWeight: 600, color: '#f8fafc', margin: 0 }}>
-                Sync &amp; Devices
-              </h2>
-              <div style={{ fontSize: '11px', color: '#94a3b8' }}>
-                Simultaneous cross-device live sync
-              </div>
+              <h2 id="gn-sync-settings-title" className="gn-sync-modal-title">Sync &amp; Devices</h2>
+              <div className="gn-sync-modal-subtitle">Keep your boards in step across your devices</div>
             </div>
+            <button type="button" className="gn-sync-icon-btn" onClick={onClose} aria-label="Close">
+              <X size={18} />
+            </button>
           </div>
 
-          <button
-            onClick={onClose}
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: '#94a3b8',
-              cursor: 'pointer',
-              padding: '6px',
-              borderRadius: '6px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <X size={20} />
-          </button>
-        </div>
-
-        {/* Modal Scrollable Content */}
-        <div
-          style={{
-            flex: 1,
-            minHeight: 0,
-            padding: isMobile ? '16px 16px max(36px, env(safe-area-inset-bottom)) 16px' : '20px 24px',
-            overflowY: 'auto',
-            WebkitOverflowScrolling: 'touch',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '16px',
-          }}
-        >
-          {loading || !config ? (
-            <div style={{ textAlign: 'center', padding: '40px', color: '#94a3b8' }}>
-              <RefreshCw size={24} className="spin-sync-icon" style={{ margin: '0 auto 12px auto' }} />
-              <div>Loading sync status...</div>
-            </div>
-          ) : (
-            <>
-              {/* 1. Live Sync Status Card */}
-              <div
-                style={{
-                  background: 'linear-gradient(135deg, rgba(30, 41, 59, 0.7) 0%, rgba(15, 23, 42, 0.8) 100%)',
-                  border: '1px solid rgba(56, 189, 248, 0.2)',
-                  borderRadius: '12px',
-                  padding: '16px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '12px',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                  <div
-                    style={{
-                      width: '42px',
-                      height: '42px',
-                      borderRadius: '50%',
-                      background: isSyncing
-                        ? 'rgba(251, 191, 36, 0.15)'
-                        : isCloudRelayConnected
-                        ? 'rgba(74, 222, 128, 0.15)'
-                        : 'rgba(56, 189, 248, 0.15)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: isSyncing ? '#fbbf24' : isCloudRelayConnected ? '#4ade80' : '#38bdf8',
-                      flexShrink: 0,
-                    }}
-                  >
-                    {isSyncing ? (
-                      <RefreshCw size={20} className="spin-sync-icon" />
-                    ) : isCloudRelayConnected ? (
-                      <CheckCircle size={22} />
-                    ) : (
-                      <Cloud size={22} />
-                    )}
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: '14px', fontWeight: 600, color: '#f8fafc' }}>
-                      {isSyncing
-                        ? 'Syncing changes...'
-                        : isCloudRelayConnected
-                        ? 'Live Cloud Relay Active'
-                        : 'Ready to Sync'}
-                    </div>
-                    <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '2px' }}>
-                      Last synced: {formatLastSynced(status?.last_synced_at)}
-                      {status?.pending_local_changes && status.pending_local_changes > 0 ? (
-                        <span style={{ color: '#fbbf24', marginLeft: '6px' }}>
-                          • {status.pending_local_changes} pending
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  onClick={handleManualSync}
-                  disabled={isSyncing}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    background: '#2563eb',
-                    border: 'none',
-                    borderRadius: '8px',
-                    padding: isMobile ? '8px 12px' : '8px 16px',
-                    color: '#fff',
-                    fontSize: '12px',
-                    fontWeight: 500,
-                    cursor: isSyncing ? 'not-allowed' : 'pointer',
-                    opacity: isSyncing ? 0.7 : 1,
-                    flexShrink: 0,
-                  }}
-                >
-                  <RefreshCw size={13} className={isSyncing ? 'spin-sync-icon' : ''} />
-                  <span>Sync Now</span>
-                </button>
+          <div className="gn-sync-modal-body">
+            {loading || !config ? (
+              <div className="gn-sync-loading">
+                <RefreshCw size={22} className="spin-sync-icon" />
+                <div>Loading sync status…</div>
               </div>
-
-              {/* 2. Cloud Relay Section */}
-              <div
-                style={{
-                  background: 'rgba(255, 255, 255, 0.03)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  borderRadius: '12px',
-                  padding: '16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '12px',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <div
-                      style={{
-                        width: '32px',
-                        height: '32px',
-                        borderRadius: '8px',
-                        background: 'rgba(56, 189, 248, 0.12)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: '#38bdf8',
-                      }}
-                    >
-                      <Cloud size={16} />
+            ) : (
+              <>
+                {/* 1. Live status */}
+                <div className="gn-sync-hero">
+                  <div className="gn-sync-hero-main">
+                    <div className={`gn-sync-hero-icon ${heroTone}`}>
+                      {isSyncing ? (
+                        <RefreshCw size={18} className="spin-sync-icon" />
+                      ) : status?.last_error ? (
+                        <AlertTriangle size={18} />
+                      ) : heroTone === 'ok' ? (
+                        <CheckCircle size={19} />
+                      ) : (
+                        <Cloud size={19} />
+                      )}
                     </div>
-                    <div>
-                      <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#f8fafc' }}>
-                        Cloud Relay Sync
-                      </div>
-                      <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '1px' }}>
-                        Simultaneous sync across mobile data and different Wi-Fi networks
+                    <div style={{ minWidth: 0 }}>
+                      <div className="gn-sync-hero-title">{heroTitle}</div>
+                      <div className="gn-sync-hero-meta">
+                        Last synced {formatLastSynced(status?.last_synced_at).toLowerCase()}
+                        {pending > 0 && <span className="pending"> · {pending} pending</span>}
                       </div>
                     </div>
                   </div>
-
-                  <input
-                    type="checkbox"
-                    checked={config.mailbox.enabled}
-                    onChange={(e) => {
-                      const updated = {
-                        ...config,
-                        mailbox: { ...config.mailbox, enabled: e.target.checked },
-                      };
-                      handleSaveConfig(updated);
-                    }}
-                    style={{
-                      cursor: 'pointer',
-                      width: '20px',
-                      height: '20px',
-                      accentColor: '#2563eb',
-                    }}
-                  />
-                </div>
-
-                {/* Cloud Relay Endpoint URL Input (Always accessible directly in this card) */}
-                <div style={{ paddingTop: '12px', borderTop: '1px solid rgba(255, 255, 255, 0.06)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                    <label style={{ fontSize: '12px', color: '#cbd5e1', fontWeight: 500 }}>
-                      Cloud Relay Endpoint URL
-                    </label>
-                    {config.mailbox.url && (
-                      <button
-                        onClick={() => {
-                          const updated = {
-                            ...config,
-                            mailbox: {
-                              ...config.mailbox,
-                              url: '',
-                              enabled: false,
-                            },
-                          };
-                          handleSaveConfig(updated);
-                        }}
-                        style={{
-                          background: 'transparent',
-                          border: 'none',
-                          color: '#94a3b8',
-                          fontSize: '11px',
-                          cursor: 'pointer',
-                          textDecoration: 'underline',
-                        }}
-                      >
-                        Clear
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="text"
-                    placeholder="https://gamenote-mailbox.<your-subdomain>.workers.dev"
-                    value={config.mailbox.url}
-                    onChange={(e) => {
-                      const updated = {
-                        ...config,
-                        mailbox: { ...config.mailbox, url: e.target.value },
-                      };
-                      setConfig(updated);
-                    }}
-                    onBlur={() => config && handleSaveConfig(config)}
-                    style={{
-                      width: '100%',
-                      background: '#27272a',
-                      border: '1px solid #3f3f46',
-                      borderRadius: '6px',
-                      padding: '8px 10px',
-                      color: '#f8fafc',
-                      fontSize: '12px',
-                      boxSizing: 'border-box',
-                    }}
-                  />
-                  <div style={{ fontSize: '11px', color: '#64748b', marginTop: '5px' }}>
-                    Deploy your own free worker via <code style={{ color: '#94a3b8', background: 'rgba(255,255,255,0.06)', padding: '1px 4px', borderRadius: '4px' }}>cd mailbox &amp;&amp; npx wrangler deploy</code>
-                  </div>
-                </div>
-
-                {/* Connection Status Pill & Security */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '8px',
-                    paddingTop: '10px',
-                    borderTop: '1px solid rgba(255, 255, 255, 0.05)',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span
-                      style={{
-                        width: '7px',
-                        height: '7px',
-                        borderRadius: '50%',
-                        background: isCloudRelayConnected ? '#4ade80' : '#f87171',
-                      }}
-                    />
-                    <span
-                      style={{
-                        fontSize: '12px',
-                        fontWeight: 500,
-                        color: isCloudRelayConnected ? '#4ade80' : '#fca5a5',
-                      }}
-                    >
-                      {mailboxStatus?.message || (config.mailbox.enabled ? 'Connected to Cloud Relay' : 'Disabled')}
-                    </span>
-                  </div>
-
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      fontSize: '11px',
-                      color: '#4ade80',
-                      background: 'rgba(74, 222, 128, 0.1)',
-                      padding: '3px 8px',
-                      borderRadius: '12px',
-                    }}
+                  <button
+                    type="button"
+                    className="gn-sync-btn primary"
+                    onClick={handleManualSync}
+                    disabled={isSyncing}
                   >
-                    <ShieldCheck size={12} />
-                    <span>Zero-Knowledge E2EE</span>
-                  </div>
+                    <RefreshCw size={13} className={isSyncing ? 'spin-sync-icon' : ''} />
+                    <span>{isSyncing ? 'Syncing…' : 'Sync now'}</span>
+                  </button>
                 </div>
 
-                {/* Test Connection Button */}
-                {config.mailbox.enabled && (
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '4px' }}>
-                    <button
-                      onClick={handleTestMailboxManual}
-                      disabled={testingMailbox}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        background: 'transparent',
-                        border: '1px solid rgba(255, 255, 255, 0.15)',
-                        borderRadius: '6px',
-                        padding: '4px 10px',
-                        color: '#cbd5e1',
-                        fontSize: '11px',
-                        cursor: testingMailbox ? 'not-allowed' : 'pointer',
-                      }}
-                    >
-                      <RefreshCw size={11} className={testingMailbox ? 'spin-sync-icon' : ''} />
-                      <span>{testingMailbox ? 'Testing...' : 'Test Cloud Connection'}</span>
+                {status?.last_error && (
+                  <div className="gn-sync-notice error">
+                    <AlertTriangle size={14} />
+                    <span>{status.last_error}</span>
+                  </div>
+                )}
+
+                {/* 2. Devices */}
+                <div className="gn-sync-group-label">Devices</div>
+                <div className="gn-sync-section">
+                  <div className="gn-sync-section-head">
+                    <div className="gn-sync-section-label">
+                      <div className="gn-sync-section-icon accent"><QrCode size={15} /></div>
+                      <div>
+                        <div className="gn-sync-section-title">Your devices</div>
+                        <div className="gn-sync-section-desc">Pair a phone, tablet or computer to share all boards</div>
+                      </div>
+                    </div>
+                    <button type="button" className="gn-sync-btn primary small" onClick={() => setIsPairingOpen(true)}>
+                      <Plus size={14} />
+                      <span>Pair device</span>
                     </button>
                   </div>
-                )}
-              </div>
 
-              {/* 3. Your Devices & Pairing */}
-              <div
-                style={{
-                  background: 'rgba(255, 255, 255, 0.03)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  borderRadius: '12px',
-                  padding: '16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '12px',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#f8fafc' }}>
-                    Your Devices
-                  </div>
-
-                  <button
-                    onClick={() => setIsPairingOpen(true)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      background: 'rgba(56, 189, 248, 0.15)',
-                      border: '1px solid rgba(56, 189, 248, 0.3)',
-                      borderRadius: '8px',
-                      padding: '6px 12px',
-                      color: '#38bdf8',
-                      fontSize: '12px',
-                      fontWeight: 500,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <QrCode size={14} />
-                    <span>Pair New Device</span>
-                  </button>
-                </div>
-
-                {/* This Device Item */}
-                <div
-                  style={{
-                    background: 'rgba(0, 0, 0, 0.2)',
-                    border: '1px solid rgba(255, 255, 255, 0.06)',
-                    borderRadius: '8px',
-                    padding: '10px 12px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    {config.role === 'hub' ? (
-                      <Laptop size={18} color="#38bdf8" />
-                    ) : isMobile ? (
-                      <Smartphone size={18} color="#38bdf8" />
-                    ) : (
-                      <Tablet size={18} color="#38bdf8" />
-                    )}
-
-                    {isEditingName ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <input
-                          type="text"
-                          value={deviceNameInput}
-                          onChange={(e) => setDeviceNameInput(e.target.value)}
-                          onKeyDown={(e) => e.key === 'Enter' && handleSaveDeviceName()}
-                          autoFocus
-                          style={{
-                            background: '#27272a',
-                            border: '1px solid #3b82f6',
-                            borderRadius: '4px',
-                            padding: '3px 8px',
-                            color: '#fff',
-                            fontSize: '12.5px',
-                            outline: 'none',
-                          }}
-                        />
-                        <button
-                          onClick={handleSaveDeviceName}
-                          style={{
-                            background: '#2563eb',
-                            border: 'none',
-                            borderRadius: '4px',
-                            padding: '4px 6px',
-                            color: '#fff',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <Check size={12} />
-                        </button>
-                      </div>
-                    ) : (
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <span style={{ fontSize: '13px', fontWeight: 600, color: '#f8fafc' }}>
-                            {config.device_name}
-                          </span>
-                          <span style={{ fontSize: '10.5px', color: '#94a3b8' }}>(This device)</span>
-                          <button
-                            onClick={() => setIsEditingName(true)}
-                            style={{
-                              background: 'transparent',
-                              border: 'none',
-                              color: '#64748b',
-                              cursor: 'pointer',
-                              padding: '2px',
-                            }}
-                            title="Rename device"
-                          >
-                            <Edit2 size={11} />
-                          </button>
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#4ade80', marginTop: '1px' }}>
-                          {config.role === 'hub' ? 'Sync Host (Desktop)' : 'Mobile Client'}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Paired Remote Devices */}
-                {remotePeers.length === 0 ? (
-                  <div
-                    style={{
-                      background: 'rgba(255, 255, 255, 0.02)',
-                      border: '1px dashed rgba(255, 255, 255, 0.1)',
-                      borderRadius: '8px',
-                      padding: '14px',
-                      textAlign: 'center',
-                      color: '#94a3b8',
-                      fontSize: '12px',
-                    }}
-                  >
-                    No other devices paired yet. Click <strong>"Pair New Device"</strong> above to sync with your Android phone or tablet.
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    {remotePeers.map((peer) => {
-                      const isActive = Boolean(peer.active_transport);
-                      return (
-                        <div
-                          key={peer.peer_id}
-                          style={{
-                            background: 'rgba(0, 0, 0, 0.2)',
-                            border: '1px solid rgba(255, 255, 255, 0.06)',
-                            borderRadius: '8px',
-                            padding: '10px 12px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                            <Smartphone size={18} color={isActive ? '#4ade80' : isCloudRelayConnected ? '#38bdf8' : '#94a3b8'} />
-                            <div>
-                              <div style={{ fontSize: '13px', fontWeight: 600, color: '#f8fafc' }}>
-                                {peer.name && peer.name !== 'My Device'
-                                  ? peer.name
-                                  : config?.role === 'hub'
-                                  ? 'Mobile Device'
-                                  : 'Desktop Host'}
+                  <div className="gn-sync-section-content">
+                    <div className="gn-sync-list">
+                      {/* This device */}
+                      <div className="gn-sync-row">
+                        <div className="gn-sync-row-main">
+                          <ThisDeviceIcon size={18} className="gn-sync-row-icon" />
+                          {isEditingName ? (
+                            <div className="gn-sync-inline-form" style={{ flex: 1 }}>
+                              <input
+                                type="text"
+                                className="gn-sync-input"
+                                value={deviceNameInput}
+                                onChange={(e) => setDeviceNameInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleSaveDeviceName();
+                                  if (e.key === 'Escape') {
+                                    e.stopPropagation();
+                                    setIsEditingName(false);
+                                    setDeviceNameInput(config.device_name);
+                                  }
+                                }}
+                                autoFocus
+                                aria-label="Device name"
+                                data-gn-escape-local=""
+                              />
+                              <button type="button" className="gn-sync-btn primary small" onClick={handleSaveDeviceName}>
+                                <Check size={14} />
+                                <span>Save</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <div style={{ minWidth: 0 }}>
+                              <div className="gn-sync-row-title">
+                                <span>{config.device_name}</span>
+                                <span className="gn-sync-row-tag">This device</span>
                               </div>
-                              <div style={{ fontSize: '11px', color: isActive ? '#4ade80' : isCloudRelayConnected ? '#38bdf8' : '#94a3b8', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                                <span
-                                  style={{
-                                    width: '6px',
-                                    height: '6px',
-                                    borderRadius: '50%',
-                                    background: isActive ? '#4ade80' : isCloudRelayConnected ? '#38bdf8' : '#64748b',
-                                  }}
-                                />
-                                {isActive
-                                  ? `Connected (${peer.active_transport === 'lan' ? 'Direct Wi-Fi' : peer.active_transport})`
-                                  : isCloudRelayConnected
-                                  ? `Synced via Cloud Mailbox (${formatLastSynced(peer.last_synced_at)})`
-                                  : `Last seen ${formatLastSynced(peer.last_synced_at)}`}
+                              <div className="gn-sync-row-meta">
+                                {config.role === 'hub' ? 'Sync host' : 'Client'}
                               </div>
                             </div>
-                          </div>
-
+                          )}
+                        </div>
+                        {!isEditingName && (
                           <button
-                            onClick={async () => {
-                              await syncService.forgetPeer(peer.peer_id);
-                              await loadData();
-                            }}
-                            style={{
-                              background: 'transparent',
-                              border: 'none',
-                              color: '#ef4444',
-                              cursor: 'pointer',
-                              padding: '6px',
-                              opacity: 0.8,
-                            }}
-                            title="Unpair this device"
+                            type="button"
+                            className="gn-sync-icon-btn"
+                            onClick={() => setIsEditingName(true)}
+                            title="Rename this device"
+                            aria-label="Rename this device"
                           >
-                            <Trash2 size={14} />
+                            <Edit2 size={14} />
                           </button>
+                        )}
+                      </div>
+
+                      {/* Paired devices */}
+                      {remotePeers.length === 0 ? (
+                        <div className="gn-sync-empty">
+                          No other devices yet. Use <strong>Pair device</strong> to connect your phone or tablet.
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* 4. Local Wi-Fi Sync */}
-              <div
-                style={{
-                  background: 'rgba(255, 255, 255, 0.03)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  borderRadius: '12px',
-                  padding: '14px 16px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <div
-                    style={{
-                      width: '32px',
-                      height: '32px',
-                      borderRadius: '8px',
-                      background: 'rgba(74, 222, 128, 0.12)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: '#4ade80',
-                    }}
-                  >
-                    <Wifi size={16} />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: 500, color: '#f8fafc' }}>
-                      Local Wi-Fi Fast Sync
-                    </div>
-                    <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '1px' }}>
-                      Direct high-speed transfer when devices share the same Wi-Fi
+                      ) : (
+                        remotePeers.map((peer) => {
+                          const isActive = Boolean(peer.active_transport);
+                          const viaCloud = !isActive && isCloudRelayConnected;
+                          return (
+                            <div key={peer.peer_id} className="gn-sync-row">
+                              <div className="gn-sync-row-main">
+                                <Smartphone size={18} className="gn-sync-row-icon" />
+                                <div style={{ minWidth: 0 }}>
+                                  <div className="gn-sync-row-title">
+                                    <span>
+                                      {peer.name && peer.name !== 'My Device'
+                                        ? peer.name
+                                        : config?.role === 'hub'
+                                        ? 'Mobile device'
+                                        : 'Desktop host'}
+                                    </span>
+                                  </div>
+                                  <div className={`gn-sync-row-meta ${isActive || viaCloud ? 'ok' : ''}`}>
+                                    <span className={`gn-sync-dot ${isActive || viaCloud ? 'ok' : 'idle'}`} />
+                                    {isActive
+                                      ? `Connected · ${peer.active_transport === 'lan' ? 'Wi-Fi' : peer.active_transport}`
+                                      : viaCloud
+                                      ? `Via cloud · ${formatLastSynced(peer.last_synced_at).toLowerCase()}`
+                                      : `Last seen ${formatLastSynced(peer.last_synced_at).toLowerCase()}`}
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className="gn-sync-icon-btn danger"
+                                onClick={async () => {
+                                  await syncService.forgetPeer(peer.peer_id);
+                                  await loadData();
+                                }}
+                                title="Unpair this device"
+                                aria-label="Unpair this device"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
                 </div>
 
-                <input
-                  type="checkbox"
-                  checked={config.server.enabled}
-                  onChange={(e) => {
-                    const updated = {
-                      ...config,
-                      server: { ...config.server, enabled: e.target.checked },
-                    };
-                    handleSaveConfig(updated);
-                  }}
-                  style={{
-                    cursor: 'pointer',
-                    width: '18px',
-                    height: '18px',
-                    accentColor: '#2563eb',
-                  }}
-                />
-              </div>
-
-              {/* 5. Local Database Backups & Safety Snapshots */}
-              <div
-                style={{
-                  background: 'rgba(255, 255, 255, 0.03)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  borderRadius: '12px',
-                  padding: '16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '12px',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <div
-                      style={{
-                        width: '32px',
-                        height: '32px',
-                        borderRadius: '8px',
-                        background: 'rgba(56, 189, 248, 0.12)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: '#38bdf8',
-                      }}
-                    >
-                      <ShieldCheck size={18} />
-                    </div>
-                    <div>
-                      <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#f8fafc' }}>
-                        Local Database Backups
-                      </div>
-                      <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '1px' }}>
-                        Atomic SQLite snapshots (VACUUM INTO) stored locally on this device
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={handleCreateBackup}
-                    disabled={creatingBackup}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      background: 'rgba(56, 189, 248, 0.15)',
-                      border: '1px solid rgba(56, 189, 248, 0.3)',
-                      borderRadius: '8px',
-                      padding: isMobile ? '8px 14px' : '6px 12px',
-                      minHeight: isMobile ? '40px' : '32px',
-                      color: '#38bdf8',
-                      fontSize: '12px',
-                      fontWeight: 500,
-                      cursor: creatingBackup ? 'not-allowed' : 'pointer',
-                      touchAction: 'manipulation',
-                      userSelect: 'none',
-                    }}
-                  >
-                    <Plus size={14} />
-                    <span>{creatingBackup ? 'Creating Snapshot...' : 'Backup Now'}</span>
-                  </button>
-                </div>
-
-                {backupNotice && (
-                  <div
-                    style={{
-                      padding: '8px 12px',
-                      borderRadius: '6px',
-                      fontSize: '11.5px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                      background: backupNotice.type === 'success' ? 'rgba(74, 222, 128, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                      border: backupNotice.type === 'success' ? '1px solid rgba(74, 222, 128, 0.3)' : '1px solid rgba(239, 68, 68, 0.3)',
-                      color: backupNotice.type === 'success' ? '#4ade80' : '#f87171',
-                    }}
-                  >
-                    {backupNotice.type === 'success' ? <CheckCircle size={14} /> : <AlertTriangle size={14} />}
-                    <span>{backupNotice.message}</span>
-                  </div>
-                )}
-
-                {/* Backups List */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  {loadingBackups ? (
-                    <div style={{ padding: '12px', textAlign: 'center', color: '#64748b', fontSize: '12px' }}>
-                      Loading snapshots...
-                    </div>
-                  ) : backups.length === 0 ? (
-                    <div style={{ padding: '12px', textAlign: 'center', color: '#64748b', fontSize: '12px', background: 'rgba(0, 0, 0, 0.15)', borderRadius: '8px' }}>
-                      No manual snapshots yet. Click &quot;Backup Now&quot; to create a hot point-in-time snapshot.
-                    </div>
-                  ) : (
-                    backups.slice(0, 6).map((b) => (
-                      <div
-                        key={b.filename}
-                        style={{
-                          background: 'rgba(0, 0, 0, 0.2)',
-                          border: '1px solid rgba(255, 255, 255, 0.05)',
-                          borderRadius: '8px',
-                          padding: isMobile ? '10px 12px' : '8px 12px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '10px',
-                        }}
-                      >
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ fontSize: '12px', fontWeight: 500, color: '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {b.filename}
-                          </div>
-                          <div style={{ fontSize: '10.5px', color: '#94a3b8', display: 'flex', gap: '8px', marginTop: '2px', flexWrap: 'wrap' }}>
-                            <span>{new Date(b.created_at * 1000).toLocaleString()}</span>
-                            <span>•</span>
-                            <span>{Math.round(b.size_bytes / 1024)} KB</span>
-                            <span>•</span>
-                            <span style={{ textTransform: 'capitalize', color: '#38bdf8' }}>{b.label}</span>
-                          </div>
-                        </div>
-
-                        <button
-                          onClick={() => handleRestoreBackup(b.filename)}
-                          disabled={restoringFilename === b.filename}
-                          style={{
-                            background: 'rgba(239, 68, 68, 0.12)',
-                            border: '1px solid rgba(239, 68, 68, 0.25)',
-                            borderRadius: '6px',
-                            padding: isMobile ? '8px 14px' : '4px 10px',
-                            minHeight: isMobile ? '38px' : '28px',
-                            color: '#f87171',
-                            fontSize: isMobile ? '12px' : '11px',
-                            fontWeight: 500,
-                            cursor: restoringFilename === b.filename ? 'not-allowed' : 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            flexShrink: 0,
-                            touchAction: 'manipulation',
-                            userSelect: 'none',
-                          }}
-                        >
-                          <RotateCcw size={12} className={restoringFilename === b.filename ? 'spin-sync-icon' : ''} />
-                          <span>{restoringFilename === b.filename ? 'Restoring...' : 'Restore'}</span>
-                        </button>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              {/* 6. Collapsible Advanced Network Settings (For Power Users) */}
-              <div
-                style={{
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  borderRadius: '12px',
-                  overflow: 'hidden',
-                }}
-              >
-                <button
-                  onClick={() => setShowAdvanced(!showAdvanced)}
-                  style={{
-                    width: '100%',
-                    background: 'rgba(255, 255, 255, 0.02)',
-                    border: 'none',
-                    padding: '12px 16px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    color: '#94a3b8',
-                    fontSize: '12.5px',
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <span>Advanced Network Settings</span>
-                  {showAdvanced ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                </button>
-
-                {showAdvanced && (
-                  <div
-                    style={{
-                      padding: '16px',
-                      background: 'rgba(0, 0, 0, 0.25)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '14px',
-                      borderTop: '1px solid rgba(255, 255, 255, 0.06)',
-                    }}
-                  >
-                    {/* Server Port */}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                {/* 3. Connections */}
+                <div className="gn-sync-group-label">Connections</div>
+                <div className="gn-sync-section">
+                  <div className="gn-sync-section-head">
+                    <div className="gn-sync-section-label">
+                      <div className="gn-sync-section-icon"><Wifi size={15} /></div>
                       <div>
-                        <label style={{ display: 'block', fontSize: '12px', color: '#cbd5e1', marginBottom: '4px' }}>
-                          Device Role
-                        </label>
-                        <select
-                          value={config.role}
-                          onChange={(e) => {
-                            const updated = { ...config, role: e.target.value };
-                            handleSaveConfig(updated);
-                          }}
-                          style={{
-                            width: '100%',
-                            background: '#27272a',
-                            border: '1px solid #3f3f46',
-                            borderRadius: '6px',
-                            padding: '6px 8px',
-                            color: '#f8fafc',
-                            fontSize: '12px',
-                            boxSizing: 'border-box',
-                          }}
-                        >
-                          <option value="hub">Laptop Hub (Server + Client)</option>
-                          <option value="client">Client Only (Tablet / Phone)</option>
-                        </select>
+                        <div className="gn-sync-section-title">Local Wi-Fi sync</div>
+                        <div className="gn-sync-section-desc">Direct, fast transfer when devices share a network</div>
                       </div>
+                    </div>
+                    <SyncSwitch
+                      label="Local Wi-Fi sync"
+                      checked={config.server.enabled}
+                      onChange={(checked) => handleSaveConfig({ ...config, server: { ...config.server, enabled: checked } })}
+                    />
+                  </div>
+                </div>
 
+                <div className="gn-sync-section">
+                  <div className="gn-sync-section-head">
+                    <div className="gn-sync-section-label">
+                      <div className="gn-sync-section-icon"><Cloud size={15} /></div>
                       <div>
-                        <label style={{ display: 'block', fontSize: '12px', color: '#cbd5e1', marginBottom: '4px' }}>
-                          Local Server Port
-                        </label>
-                        <input
-                          type="number"
-                          value={config.server.port}
-                          onChange={(e) => {
-                            const updated = {
-                              ...config,
-                              server: { ...config.server, port: parseInt(e.target.value) || 8765 },
-                            };
-                            handleSaveConfig(updated);
-                          }}
-                          style={{
-                            width: '100%',
-                            background: '#27272a',
-                            border: '1px solid #3f3f46',
-                            borderRadius: '6px',
-                            padding: '6px 8px',
-                            color: '#f8fafc',
-                            fontSize: '12px',
-                            boxSizing: 'border-box',
-                          }}
-                        />
+                        <div className="gn-sync-section-title">Cloud relay</div>
+                        <div className="gn-sync-section-desc">Sync over mobile data or different networks</div>
                       </div>
                     </div>
+                    <SyncSwitch
+                      label="Cloud relay"
+                      checked={config.mailbox.enabled}
+                      onChange={(checked) => handleSaveConfig({ ...config, mailbox: { ...config.mailbox, enabled: checked } })}
+                    />
+                  </div>
 
-                    {/* Add Peer Manually */}
+                  <div className="gn-sync-section-content">
                     <div>
-                      <label style={{ display: 'block', fontSize: '12px', color: '#cbd5e1', marginBottom: '6px' }}>
-                        Add Peer Manually (Direct LAN IP)
-                      </label>
-                      <div style={{ display: 'flex', gap: '6px', flexWrap: isMobile ? 'wrap' : 'nowrap' }}>
-                        <input
-                          type="text"
-                          placeholder="Name (e.g. Work PC)"
-                          value={newPeerName}
-                          onChange={(e) => setNewPeerName(e.target.value)}
-                          style={{
-                            flex: 1,
-                            minWidth: '120px',
-                            background: '#27272a',
-                            border: '1px solid #3f3f46',
-                            borderRadius: '6px',
-                            padding: '6px 8px',
-                            color: '#fff',
-                            fontSize: '12px',
-                          }}
-                        />
-                        <input
-                          type="text"
-                          placeholder="http://100.x.y.z:8765"
-                          value={newPeerUrl}
-                          onChange={(e) => setNewPeerUrl(e.target.value)}
-                          style={{
-                            flex: 2,
-                            minWidth: '160px',
-                            background: '#27272a',
-                            border: '1px solid #3f3f46',
-                            borderRadius: '6px',
-                            padding: '6px 8px',
-                            color: '#fff',
-                            fontSize: '12px',
-                          }}
-                        />
-                        <button
-                          onClick={handleAddPeerManual}
-                          disabled={!newPeerName.trim() || !newPeerUrl.trim()}
-                          style={{
-                            background: '#2563eb',
-                            border: 'none',
-                            borderRadius: '6px',
-                            padding: '6px 12px',
-                            color: '#fff',
-                            fontSize: '12px',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Add
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Diagnostics Log */}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '6px' }}>
-                      <button
-                        onClick={async () => {
-                          const log = await syncService.exportLog();
-                          setSyncLog(log);
-                        }}
-                        style={{
-                          background: 'transparent',
-                          border: '1px solid rgba(255, 255, 255, 0.15)',
-                          borderRadius: '6px',
-                          padding: '6px 10px',
-                          color: '#cbd5e1',
-                          fontSize: '11px',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                        }}
-                      >
-                        <FileText size={12} />
-                        <span>View Diagnostics</span>
-                      </button>
-
-                      <button
-                        onClick={async () => {
-                          await syncService.clearInactivePeers();
-                          await loadData();
-                        }}
-                        style={{
-                          background: 'transparent',
-                          border: 'none',
-                          color: '#94a3b8',
-                          fontSize: '11px',
-                          cursor: 'pointer',
-                          textDecoration: 'underline',
-                        }}
-                      >
-                        Clear Inactive Devices
-                      </button>
-                    </div>
-
-                    {syncLog && (
-                      <div style={{ marginTop: '8px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                          <span style={{ fontSize: '11px', color: '#94a3b8' }}>Diagnostic Log</span>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                        <label className="gn-sync-field-label" htmlFor="gn-sync-relay-url">Relay URL</label>
+                        {config.mailbox.url && (
                           <button
-                            onClick={() => {
-                              navigator.clipboard.writeText(syncLog);
-                              setCopiedLog(true);
-                              setTimeout(() => setCopiedLog(false), 2000);
-                            }}
-                            style={{
-                              background: 'transparent',
-                              border: 'none',
-                              color: copiedLog ? '#4ade80' : '#38bdf8',
-                              fontSize: '11px',
-                              cursor: 'pointer',
-                            }}
+                            type="button"
+                            className="gn-sync-link-btn"
+                            onClick={() => handleSaveConfig({ ...config, mailbox: { ...config.mailbox, url: '', enabled: false } })}
                           >
-                            {copiedLog ? 'Copied!' : 'Copy to Clipboard'}
+                            Clear
                           </button>
-                        </div>
-                        <pre
-                          style={{
-                            background: '#09090b',
-                            border: '1px solid rgba(255,255,255,0.1)',
-                            borderRadius: '6px',
-                            padding: '8px',
-                            color: '#a1a1aa',
-                            fontSize: '10.5px',
-                            maxHeight: '140px',
-                            overflowY: 'auto',
-                            whiteSpace: 'pre-wrap',
-                            wordBreak: 'break-all',
-                            margin: 0,
-                          }}
+                        )}
+                      </div>
+                      <input
+                        id="gn-sync-relay-url"
+                        type="text"
+                        className="gn-sync-input mono"
+                        placeholder="https://gamenote-mailbox.<you>.workers.dev"
+                        value={config.mailbox.url}
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        onChange={(e) => setConfig({ ...config, mailbox: { ...config.mailbox, url: e.target.value } })}
+                        onBlur={() => config && handleSaveConfig(config)}
+                      />
+                      <div className="gn-sync-hint" style={{ marginTop: 6 }}>
+                        Deploy your own free relay with <code>cd mailbox &amp;&amp; npx wrangler deploy</code>
+                      </div>
+                    </div>
+
+                    <div className="gn-sync-statusline">
+                      <span className="gn-sync-statusline-text">
+                        <span className={`gn-sync-dot ${!config.mailbox.enabled ? 'idle' : isCloudRelayConnected ? 'ok' : mailboxStatus?.tested ? 'error' : 'idle'}`} />
+                        {!config.mailbox.enabled
+                          ? 'Off'
+                          : mailboxStatus?.message || (config.mailbox.url ? 'Not tested yet' : 'Add a relay URL to connect')}
+                      </span>
+                      <span className="gn-sync-chip accent">
+                        <ShieldCheck size={12} />
+                        End-to-end encrypted
+                      </span>
+                    </div>
+
+                    {config.mailbox.enabled && config.mailbox.url && (
+                      <div>
+                        <button
+                          type="button"
+                          className="gn-sync-btn secondary small"
+                          onClick={handleTestMailboxManual}
+                          disabled={testingMailbox}
                         >
-                          {syncLog}
-                        </pre>
+                          <RefreshCw size={12} className={testingMailbox ? 'spin-sync-icon' : ''} />
+                          <span>{testingMailbox ? 'Testing…' : 'Test connection'}</span>
+                        </button>
                       </div>
                     )}
                   </div>
-                )}
-              </div>
-            </>
-          )}
+                </div>
+
+                {/* 4. Backups */}
+                <div className="gn-sync-group-label">Backups</div>
+                <div className="gn-sync-section">
+                  <div className="gn-sync-section-head">
+                    <div className="gn-sync-section-label">
+                      <div className="gn-sync-section-icon"><DatabaseBackup size={15} /></div>
+                      <div>
+                        <div className="gn-sync-section-title">Local backups</div>
+                        <div className="gn-sync-section-desc">Point-in-time snapshots stored on this device</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="gn-sync-btn secondary small"
+                      onClick={handleCreateBackup}
+                      disabled={creatingBackup}
+                    >
+                      {creatingBackup ? <RefreshCw size={13} className="spin-sync-icon" /> : <Plus size={14} />}
+                      <span>{creatingBackup ? 'Backing up…' : 'Back up now'}</span>
+                    </button>
+                  </div>
+
+                  <div className="gn-sync-section-content">
+                    {backupNotice && (
+                      <div className={`gn-sync-notice ${backupNotice.type}`} role="status">
+                        {backupNotice.type === 'success' ? <CheckCircle size={14} /> : <AlertTriangle size={14} />}
+                        <span>{backupNotice.message}</span>
+                      </div>
+                    )}
+
+                    <div className="gn-sync-list">
+                      {loadingBackups ? (
+                        <div className="gn-sync-empty">Loading backups…</div>
+                      ) : backups.length === 0 ? (
+                        <div className="gn-sync-empty">No backups yet. Use <strong>Back up now</strong> to take one.</div>
+                      ) : (
+                        backups.slice(0, 6).map((b) => {
+                          const isConfirming = confirmRestoreFilename === b.filename;
+                          const isRestoring = restoringFilename === b.filename;
+                          return (
+                            <div key={b.filename} className="gn-sync-row">
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div className="gn-sync-row-title">
+                                  <span>{new Date(b.created_at * 1000).toLocaleString()}</span>
+                                </div>
+                                <div className="gn-sync-row-meta">
+                                  <span style={{ textTransform: 'capitalize' }}>{b.label}</span>
+                                  <span>·</span>
+                                  <span>{Math.max(1, Math.round(b.size_bytes / 1024))} KB</span>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className={`gn-sync-btn danger small ${isConfirming ? 'confirming' : ''}`}
+                                onClick={() => handleRestoreBackup(b.filename)}
+                                disabled={isRestoring}
+                                title={b.filename}
+                              >
+                                <RotateCcw size={12} className={isRestoring ? 'spin-sync-icon' : ''} />
+                                <span>{isRestoring ? 'Restoring…' : isConfirming ? 'Confirm' : 'Restore'}</span>
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 5. Advanced */}
+                <div className={`gn-sync-disclosure ${showAdvanced ? 'open' : ''}`}>
+                  <button
+                    type="button"
+                    className="gn-sync-disclosure-toggle"
+                    onClick={() => setShowAdvanced(!showAdvanced)}
+                    aria-expanded={showAdvanced}
+                  >
+                    <span>Advanced network settings</span>
+                    <ChevronDown size={16} />
+                  </button>
+
+                  {showAdvanced && (
+                    <div className="gn-sync-disclosure-content">
+                      <div className="gn-sync-grid-2">
+                        <div>
+                          <label className="gn-sync-field-label" htmlFor="gn-sync-role">Device role</label>
+                          <select
+                            id="gn-sync-role"
+                            className="gn-sync-select"
+                            value={config.role}
+                            onChange={(e) => handleSaveConfig({ ...config, role: e.target.value })}
+                          >
+                            <option value="hub">Hub (server + client)</option>
+                            <option value="client">Client only</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="gn-sync-field-label" htmlFor="gn-sync-port">Local server port</label>
+                          <input
+                            id="gn-sync-port"
+                            type="number"
+                            className="gn-sync-input mono"
+                            value={config.server.port}
+                            onChange={(e) => handleSaveConfig({
+                              ...config,
+                              server: { ...config.server, port: parseInt(e.target.value) || 8765 },
+                            })}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="gn-sync-field-label">Add a device manually (LAN address)</label>
+                        <div className="gn-sync-inline-form">
+                          <input
+                            type="text"
+                            className="gn-sync-input"
+                            placeholder="Name, e.g. Work PC"
+                            value={newPeerName}
+                            onChange={(e) => setNewPeerName(e.target.value)}
+                          />
+                          <input
+                            type="text"
+                            className="gn-sync-input mono wide"
+                            placeholder="http://192.168.1.20:8765"
+                            value={newPeerUrl}
+                            spellCheck={false}
+                            autoCapitalize="off"
+                            autoCorrect="off"
+                            onChange={(e) => setNewPeerUrl(e.target.value)}
+                            onKeyDown={(e) => e.key === 'Enter' && handleAddPeerManual()}
+                          />
+                          <button
+                            type="button"
+                            className="gn-sync-btn primary"
+                            onClick={handleAddPeerManual}
+                            disabled={!newPeerName.trim() || !newPeerUrl.trim()}
+                          >
+                            Add
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="gn-sync-statusline">
+                        <button
+                          type="button"
+                          className="gn-sync-btn secondary small"
+                          onClick={async () => setSyncLog(await syncService.exportLog())}
+                        >
+                          <FileText size={13} />
+                          <span>View diagnostics</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="gn-sync-link-btn"
+                          onClick={async () => {
+                            await syncService.clearInactivePeers();
+                            await loadData();
+                          }}
+                        >
+                          Clear inactive devices
+                        </button>
+                      </div>
+
+                      {syncLog && (
+                        <div>
+                          <div className="gn-sync-statusline" style={{ marginBottom: 6 }}>
+                            <span className="gn-sync-field-label" style={{ margin: 0 }}>Diagnostic log</span>
+                            <button
+                              type="button"
+                              className={`gn-sync-btn ghost small ${copiedLog ? 'gn-sync-copied' : ''}`}
+                              onClick={() => {
+                                navigator.clipboard.writeText(syncLog);
+                                setCopiedLog(true);
+                                setTimeout(() => setCopiedLog(false), 2000);
+                              }}
+                            >
+                              {copiedLog ? <Check size={13} /> : <Copy size={13} />}
+                              <span>{copiedLog ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+                          <pre className="gn-sync-log">{syncLog}</pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Pairing Dialog Modal */}
       {isPairingOpen && (
         <PairingDialog
           isOpen={isPairingOpen}
@@ -1293,6 +786,6 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
           }}
         />
       )}
-    </div>
+    </SyncPortal>
   );
 };
