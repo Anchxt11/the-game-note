@@ -76,6 +76,11 @@ export const ipcService = {
     return await invoke<Element[]>('get_board_elements', { boardId: resolvedId });
   },
 
+  /** Elements of the given types from every board (design data is project-wide). */
+  getElementsByTypes: async (types: readonly string[]): Promise<Element[]> => {
+    return await invoke<Element[]>('get_elements_by_types', { types: [...types] });
+  },
+
   syncBoardState: async (boardId: string, elements: Element[]): Promise<void> => {
     const resolvedId = await resolveBoardId(boardId);
     await queueWrite(() => invoke('sync_board_state', { boardId: resolvedId, elements }));

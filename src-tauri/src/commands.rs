@@ -63,6 +63,11 @@ pub async fn get_board_elements(state: State<'_, Database>, board_id: Uuid) -> R
 }
 
 #[tauri::command]
+pub async fn get_elements_by_types(state: State<'_, Database>, types: Vec<String>) -> Result<Vec<Element>, String> {
+    state.get_elements_by_types(&types).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn update_element_positions(
     state: State<'_, Database>,
     sync_state: State<'_, AppSyncState>,

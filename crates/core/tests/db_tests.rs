@@ -230,3 +230,57 @@ fn test_embedded_crsqlite_extraction_and_load() {
         .expect("Query crsql_site_id");
     assert!(!site_id_hex.is_empty(), "crsqlite site_id should be accessible from extracted extension");
 }
+
+#[test]
+fn test_design_data_types_round_trip_and_cross_board_query() {
+    let db = Database::open_in_memory().expect("Failed to create in-memory db");
+    let mk_board = |title: &str| Board {
+        id: Uuid::new_v4(),
+        parent_board_id: None,
+        title: title.to_string(),
+        color_theme: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    let a = mk_board("A");
+    let b = mk_board("B");
+    db.create_board(&a).unwrap();
+    db.create_board(&b).unwrap();
+
+    let mk = |board: Uuid, element_type: ElementType, content: serde_json::Value| Element {
+        id: Uuid::new_v4(),
+        board_id: board,
+        element_type,
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        z_index: 1,
+        content,
+        style: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    let var = mk(a.id, ElementType::Variable, json!({"name": "base_price", "expr": "100"}));
+    let curve = mk(b.id, ElementType::Curve, json!({"name": "xp", "kind": "linear"}));
+    let coll = mk(b.id, ElementType::Collection, json!({"name": "items", "fields": [], "rows": []}));
+    let record = mk(a.id, ElementType::Record, json!({"collection_id": coll.id, "row_id": "r1"}));
+    let note = mk(a.id, ElementType::Note, json!({"text": "{{base_price}}"}));
+    for el in [&var, &curve, &coll, &record, &note] {
+        db.create_element(el).unwrap();
+    }
+
+    // New types survive a round trip instead of falling back to Note.
+    assert_eq!(db.get_element(&var.id).unwrap().element_type, ElementType::Variable);
+    assert_eq!(db.get_element(&record.id).unwrap().element_type, ElementType::Record);
+
+    let types = vec!["variable".to_string(), "curve".to_string(), "collection".to_string()];
+    let found = db.get_elements_by_types(&types).unwrap();
+    let mut ids: Vec<Uuid> = found.iter().map(|e| e.id).collect();
+    ids.sort();
+    let mut want = vec![var.id, curve.id, coll.id];
+    want.sort();
+    assert_eq!(ids, want, "returns design cards from every board, nothing else");
+
+    assert!(db.get_elements_by_types(&[]).unwrap().is_empty());
+}

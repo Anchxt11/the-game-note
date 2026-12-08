@@ -457,6 +457,17 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           </div>
 
           <div className="context-menu-separator" />
+          <div className="context-menu-item" onClick={() => handleSpawn('variable')}>
+            <span>New Variable</span>
+          </div>
+          <div className="context-menu-item" onClick={() => handleSpawn('curve')}>
+            <span>New Curve</span>
+          </div>
+          <div className="context-menu-item" onClick={() => handleSpawn('collection')}>
+            <span>New Collection</span>
+          </div>
+
+          <div className="context-menu-separator" />
 
           <div 
             className="context-menu-item"

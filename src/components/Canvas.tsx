@@ -3,6 +3,12 @@ import { UnsortedDrawer } from './UnsortedDrawer';
 import { invoke } from '@tauri-apps/api/core';
 import { CommentCard } from './CommentCard';
 import { TaskListCard } from './TaskListCard';
+import { VariableCard } from './sim/VariableCard';
+import { CurveCard } from './sim/CurveCard';
+import { CollectionCard } from './sim/CollectionCard';
+import { RecordCard } from './sim/RecordCard';
+import { useSim } from '../sim/SimContext';
+import { interpolateHtml, interpolateText } from '../sim/interpolate';
 import { Element, ElementPositionUpdate, ToolType, TableSubTarget, CardColorTint, CARD_COLORS } from '../types';
 import { isTouchPrimary, isAndroid, isPhoneScreen, isTablet, isAndroidTablet, getDeviceCategory } from '../utils/platform';
 import { saveSelection, restoreSelection, SavedSelection } from '../utils/selectionUtils';
@@ -174,6 +180,9 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
     rawText.includes('<blockquote');
 
   const cleanHtml = (rawText.replace(/<[^>]*>/g, '').trim() === '' && !hasFormatting) ? '' : rawText;
+  // Outside editing, {{formula}} placeholders show live values from the project's design data.
+  const { registry: simRegistry } = useSim();
+  const displayHtml = isEditing ? cleanHtml : interpolateHtml(cleanHtml, simRegistry);
   const lastHtmlRef = useRef<string>(cleanHtml);
   const prevEditingRef = useRef(isEditing);
 
@@ -185,6 +194,8 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
   const flushChanges = useCallback(() => {
     const el = editorRef.current;
     if (!el) return;
+    // Showing live {{value}} chips (not editing): the DOM isn't the note's source text.
+    if (el.querySelector('.gn-var-chip')) return;
     const text = el.textContent || '';
     const html = el.innerHTML;
     const hasFmt = html.includes('<ul') || html.includes('<ol') || html.includes('<li') || html.includes('text-align') || html.includes('&nbsp;') || html.includes('\u00A0') || html.includes('<h') || html.includes('<pre') || html.includes('<blockquote') || text.length > 0;
@@ -207,11 +218,12 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
     // and DO NOT overwrite DOM with stale cleanHtml!
     if (wasEditing && !isEditing) {
       flushChanges();
+      if (displayHtml !== cleanHtml) el.innerHTML = displayHtml;
       return;
     }
 
-    // If DOM innerHTML already matches cleanHtml or last user input, DO NOT touch innerHTML!
-    if (el.innerHTML === cleanHtml || (isEditing && el.innerHTML === lastHtmlRef.current)) {
+    // If DOM innerHTML already matches what should show or last user input, DO NOT touch innerHTML!
+    if (el.innerHTML === displayHtml || (isEditing && el.innerHTML === lastHtmlRef.current)) {
       return;
     }
 
@@ -227,8 +239,8 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
       }
     }
 
-    el.innerHTML = cleanHtml;
-  }, [cleanHtml, isEditing, flushChanges]);
+    el.innerHTML = displayHtml;
+  }, [cleanHtml, displayHtml, isEditing, flushChanges]);
 
   const autosaveTimerRef = useRef<number | null>(null);
   useEffect(() => {
@@ -399,6 +411,8 @@ const ImageCaptionEditorComponent: React.FC<ImageCaptionEditorComponentProps> = 
   const flushChanges = useCallback(() => {
     const el = editorRef.current;
     if (!el) return;
+    // Showing live {{value}} chips (not editing): the DOM isn't the note's source text.
+    if (el.querySelector('.gn-var-chip')) return;
     const curContent = elContentRef.current;
     if (curContent.caption !== el.innerHTML) {
       lastCaptionRef.current = el.innerHTML;
@@ -892,87 +906,6 @@ const getCellRange = (startIdx: number, endIdx: number, cols: number): number[] 
   return res;
 };
 
-const evaluateFormula = (formula: string, cells: Record<number, any>, cols: number, rows: number): string => {
-  if (!formula.startsWith('=')) return formula;
-  const clean = formula.substring(1).trim().toUpperCase();
-  if (!clean) return '=';
-
-  const parseCellToken = (token: string): number[] => {
-    const rangeMatch = token.trim().match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
-    if (rangeMatch) {
-      const colLetter1 = rangeMatch[1];
-      const row1 = parseInt(rangeMatch[2], 10);
-      const colLetter2 = rangeMatch[3];
-      const row2 = parseInt(rangeMatch[4], 10);
-      
-      const letterToCol = (str: string) => str.split('').reduce((acc, c) => acc * 26 + (c.charCodeAt(0) - 64), 0);
-      const c1 = letterToCol(colLetter1) - 1;
-      const c2 = letterToCol(colLetter2) - 1;
-      
-      const minCol = Math.min(c1, c2);
-      const maxCol = Math.max(c1, c2);
-      const minRow = Math.min(row1, row2);
-      const maxRow = Math.max(row1, row2);
-      
-      const vals: number[] = [];
-      for (let r = minRow; r <= maxRow; r++) {
-        for (let c = minCol; c <= maxCol; c++) {
-          if (r >= 1 && r <= rows && c >= 0 && c < cols) {
-            const idx = (r - 1) * cols + c + 1;
-            const v = parseFloat(cells[idx] || '');
-            if (!isNaN(v)) vals.push(v);
-          }
-        }
-      }
-      return vals;
-    }
-    const singleMatch = token.trim().match(/^([A-Z]+)(\d+)$/);
-    if (singleMatch) {
-      const colLetter = singleMatch[1];
-      const r = parseInt(singleMatch[2], 10);
-      const c = colLetter.split('').reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
-      const idx = (r - 1) * cols + c + 1;
-      const v = parseFloat(cells[idx] || '');
-      return !isNaN(v) ? [v] : [];
-    }
-    const num = parseFloat(token);
-    return !isNaN(num) ? [num] : [];
-  };
-
-  const getArgs = (inner: string): number[] => {
-    const parts = inner.split(',');
-    return parts.flatMap(parseCellToken);
-  };
-
-  try {
-    if (clean.startsWith('SUM(') && clean.endsWith(')')) {
-      const vals = getArgs(clean.slice(4, -1));
-      return vals.reduce((a, b) => a + b, 0).toString();
-    }
-    if (clean.startsWith('AVERAGE(') && clean.endsWith(')')) {
-      const vals = getArgs(clean.slice(8, -1));
-      if (vals.length === 0) return '0';
-      return (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2).replace(/\.00$/, '');
-    }
-    if (clean.startsWith('MIN(') && clean.endsWith(')')) {
-      const vals = getArgs(clean.slice(4, -1));
-      return vals.length ? Math.min(...vals).toString() : '0';
-    }
-    if (clean.startsWith('MAX(') && clean.endsWith(')')) {
-      const vals = getArgs(clean.slice(4, -1));
-      return vals.length ? Math.max(...vals).toString() : '0';
-    }
-    if (clean.startsWith('COUNT(') && clean.endsWith(')')) {
-      const vals = getArgs(clean.slice(6, -1));
-      return vals.length.toString();
-    }
-  } catch (err) {
-    return '#ERROR';
-  }
-
-  return formula;
-};
-
 export const TOOL_LABELS: Record<string, string> = {
   note: 'Note',
   link: 'Link',
@@ -990,6 +923,10 @@ export const TOOL_LABELS: Record<string, string> = {
   audio: 'Audio',
   map: 'Map',
   video: 'Video',
+  variable: 'Variable',
+  curve: 'Curve',
+  collection: 'Collection',
+  record: 'Record',
 };
 
 export interface CanvasProps {
@@ -1286,6 +1223,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   onUploadImageForElement,
   onMinScaleChange,
 }) => {
+  const { registry: simRegistry } = useSim();
   const containerRef = useRef<HTMLDivElement>(null);
   const minScaleRef = useRef(0.40);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -4692,6 +4630,19 @@ export const Canvas: React.FC<CanvasProps> = ({
   const renderCardContent = (el: Element, inColumn: boolean = false, customMouseDown?: (e: React.MouseEvent, el: Element) => void) => {
     const isEditing = editingElementId === el.id;
 
+    if (el.element_type === 'variable') {
+      return <VariableCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} />;
+    }
+    if (el.element_type === 'curve') {
+      return <CurveCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} />;
+    }
+    if (el.element_type === 'collection') {
+      return <CollectionCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
+    }
+    if (el.element_type === 'record') {
+      return <RecordCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
+    }
+
     if (el.element_type === 'nested_board') {
       const isIconLocked = Boolean(el.content?.custom_icon_locked);
       const badge = getBoardBadgeStyle(el.content.title, el.content.custom_icon, isIconLocked);
@@ -5081,7 +5032,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                       const isSelectedCell = isCellSelected(cellIndex);
 
                       const displayValue = (!isEditingCell && typeof cellValue === 'string' && cellValue.startsWith('=')) 
-                        ? evaluateFormula(cellValue, el.content.cells || {}, cols, rows) 
+                        ? simRegistry.display(simRegistry.evaluateTableFormula(el, cellValue)) 
                         : cellValue;
 
                       const customCssStyle: React.CSSProperties = {
@@ -5261,7 +5212,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                   const cellType = el.content.cellTypes?.[cellIndex]?.type || 'auto';
                   const cellValue = (el.content.cells && el.content.cells[cellIndex]) !== undefined ? el.content.cells[cellIndex] : '';
                   const displayValue = (typeof cellValue === 'string' && cellValue.startsWith('=')) 
-                    ? evaluateFormula(cellValue, el.content.cells || {}, cols, rows) 
+                    ? simRegistry.display(simRegistry.evaluateTableFormula(el, cellValue)) 
                     : cellValue;
 
                   const customCssStyle: React.CSSProperties = {
@@ -5810,6 +5761,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     const isCustomResizedVideo = el.element_type === 'link' && Boolean(el.content?.url && el.content.url.match(/youtube\.com|youtu\.be|vimeo|mp4|twitch/i)) && (el.height || 60) > 100;
 
     const isComment = el.element_type === 'comment';
+    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record';
     const isPinnedComment = isComment && Boolean(el.content?.is_pinned);
     const customBg = el.style?.background_color;
     const topStrip = el.style?.top_strip_color;
@@ -5833,7 +5785,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       <div
         key={el.id}
         id={`milanote-el-${el.id}`}
-        className={`milanote-card ${isSelected ? 'selected' : ''} ${isEditing ? 'editing' : ''} ${isDragging ? 'dragging' : ''} ${inColumn ? 'column-inner-card' : ''} ${el.element_type === 'note' ? 'note-card-wrapper' : ''} ${el.element_type === 'task_list' ? 'task-list-card-wrapper' : ''} ${el.element_type === 'image' ? 'image-card-wrapper' : ''} ${el.element_type === 'image' && el.style?.is_transparent ? 'image-transparent' : ''} ${el.element_type === 'link' ? 'link-card-wrapper' : ''} ${el.element_type === 'link' && !Boolean(el.content?.url && el.content.url.trim().length > 0) ? 'link-empty-wrapper' : ''} ${el.element_type === 'table' ? 'table-card-wrapper' : ''} ${isComment ? 'comment-card-wrapper' : ''} ${dragOverTaskListId === el.id ? 'task-list-merge-target' : ''}`}
+        className={`milanote-card ${isSelected ? 'selected' : ''} ${isEditing ? 'editing' : ''} ${isDragging ? 'dragging' : ''} ${inColumn ? 'column-inner-card' : ''} ${el.element_type === 'note' ? 'note-card-wrapper' : ''} ${el.element_type === 'task_list' ? 'task-list-card-wrapper' : ''} ${el.element_type === 'image' ? 'image-card-wrapper' : ''} ${el.element_type === 'image' && el.style?.is_transparent ? 'image-transparent' : ''} ${el.element_type === 'link' ? 'link-card-wrapper' : ''} ${el.element_type === 'link' && !Boolean(el.content?.url && el.content.url.trim().length > 0) ? 'link-empty-wrapper' : ''} ${el.element_type === 'table' ? 'table-card-wrapper' : ''} ${isComment ? 'comment-card-wrapper' : ''} ${isSimCard ? `sim-card-wrapper sim-${el.element_type}-wrapper` : ''} ${dragOverTaskListId === el.id ? 'task-list-merge-target' : ''}`}
         style={inColumn ? {
           backgroundColor: customBg || undefined,
           color: useDarkText ? '#2d3340' : undefined,
@@ -5843,9 +5795,10 @@ export const Canvas: React.FC<CanvasProps> = ({
         } : {
           transform: cardTransform,
           width: el.element_type === 'table' ? 'fit-content' : (isPinnedComment ? 18 : liveW),
-          height: (inColumn || el.element_type === 'task_list' || isComment || (el.element_type === 'image' && Boolean(el.content?.show_caption)) || el.element_type === 'table' || (el.element_type === 'note' && !el.style?.is_custom_height && !isThisResizing && (!el.height || el.height <= 60)) || (el.element_type === 'link' && !el.style?.is_custom_size && !isThisResizing && (!el.height || el.height <= 60))) ? 'auto' : liveH,
-          minHeight: (el.element_type === 'task_list' || (el.element_type === 'note' && !el.style?.is_custom_height && !isThisResizing && (!el.height || el.height <= 60)) || (el.element_type === 'link' && !el.style?.is_custom_size && !isThisResizing && (!el.height || el.height <= 60))) ? 60 : ((isComment || el.element_type === 'table') ? 0 : Math.min(60, liveH)),
-          zIndex: isDragging ? 99999 : (isComment ? 50000 + (el.z_index || 0) : (el.z_index || 10)),
+          height: (inColumn || el.element_type === 'task_list' || isComment || isSimCard || (el.element_type === 'image' && Boolean(el.content?.show_caption)) || el.element_type === 'table' || (el.element_type === 'note' && !el.style?.is_custom_height && !isThisResizing && (!el.height || el.height <= 60)) || (el.element_type === 'link' && !el.style?.is_custom_size && !isThisResizing && (!el.height || el.height <= 60))) ? 'auto' : liveH,
+          minHeight: isSimCard ? 0 : (el.element_type === 'task_list' || (el.element_type === 'note' && !el.style?.is_custom_height && !isThisResizing && (!el.height || el.height <= 60)) || (el.element_type === 'link' && !el.style?.is_custom_size && !isThisResizing && (!el.height || el.height <= 60))) ? 60 : ((isComment || el.element_type === 'table') ? 0 : Math.min(60, liveH)),
+          // Design cards grow a form while edited; lift them so it isn't hidden under neighbours.
+          zIndex: isDragging ? 99999 : (isComment ? 50000 + (el.z_index || 0) : (isSimCard && isEditing ? 40000 : (el.z_index || 10))),
           backgroundColor: customBg || undefined,
           color: useDarkText ? '#2d3340' : undefined,
           opacity: 1,
@@ -6405,7 +6358,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 />
               ) : (
                 <span style={{ padding: '0 4px', userSelect: 'none', pointerEvents: 'none' }}>
-                  {content.label || 'Label'}
+                  {content.label ? interpolateText(content.label, simRegistry) : 'Label'}
                 </span>
               )}
             </div>

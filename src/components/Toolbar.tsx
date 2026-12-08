@@ -23,7 +23,10 @@ import {
   Type,
   Search,
   Plus,
-  X
+  X,
+  Variable as VariableIcon,
+  Spline,
+  Database,
 } from 'lucide-react';
 
 interface ToolbarProps {
@@ -159,6 +162,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     { id: 'draw', icon: PenTool, label: 'Draw' },
   ];
 
+  const gameSystemTools: Array<{ id: ToolType; icon: any; label: string; badgeColor: string }> = [
+    { id: 'variable', icon: VariableIcon, label: 'Variable', badgeColor: '#0ea597' },
+    { id: 'curve', icon: Spline, label: 'Curve', badgeColor: '#c9844f' },
+    { id: 'collection', icon: Database, label: 'Collection', badgeColor: '#6f7fe0' },
+  ];
+
   const moreToolsGrid: Array<{ id: ToolType; icon: any; label: string; badgeColor: string }> = [
     { id: 'sketch', icon: Edit3, label: 'Sketch', badgeColor: '#52525a' },
     { id: 'color', icon: Palette, label: 'Color', badgeColor: '#e65360' },
@@ -266,6 +275,30 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       {/* FLOATING MORE TOOLS MODAL POPUP */}
       {showMoreTools && (
         <div className="more-tools-fixed-popup">
+          <div className="more-tools-header">Game systems</div>
+          <div className="more-tools-grid" style={{ marginBottom: 16 }}>
+            {gameSystemTools.map(({ id, icon: Icon, label, badgeColor }) => (
+              <div
+                key={id}
+                className="more-tools-item"
+                draggable
+                onDragStart={(e) => {
+                  setShowMoreTools(false);
+                  handleToolDragStart(e, id);
+                }}
+                onClick={() => {
+                  onSelectTool(activeTool === id ? 'select' : id);
+                  setShowMoreTools(false);
+                }}
+                title={`Add a ${label.toLowerCase()} (tap to place, or drag onto the board)`}
+              >
+                <div className="more-tool-icon-box" style={{ background: badgeColor }}>
+                  <Icon size={18} color="#ffffff" />
+                </div>
+                <span className="more-tool-label">{label}</span>
+              </div>
+            ))}
+          </div>
           <div className="more-tools-header">More tools</div>
           <div className="more-tools-grid">
             {moreToolsGrid.map(({ id, icon: Icon, label, badgeColor }) => (

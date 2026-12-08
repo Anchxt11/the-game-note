@@ -776,6 +776,28 @@ impl Database {
         Ok(elements)
     }
 
+    /// Elements of the given types across every board (used for project-wide design data:
+    /// variables, curves and collections are referenced from any board).
+    pub fn get_elements_by_types(&self, types: &[String]) -> Result<Vec<Element>> {
+        if types.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap();
+        let placeholders = (1..=types.len()).map(|i| format!("?{}", i)).collect::<Vec<_>>().join(", ");
+        let sql = format!(
+            "SELECT id, board_id, element_type, x, y, width, height, z_index, content, style, created_at, updated_at
+             FROM elements WHERE element_type IN ({}) ORDER BY created_at ASC",
+            placeholders
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(types.iter()), Self::map_element_row)?;
+        let mut elements = Vec::new();
+        for el in rows {
+            elements.push(el?);
+        }
+        Ok(elements)
+    }
+
     pub fn update_element_position(&self, update: &ElementPositionUpdate) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let now = Utc::now();

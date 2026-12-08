@@ -40,6 +40,9 @@ import {
   Minimize2,
   ArrowLeft
 } from 'lucide-react';
+import { SimProvider, useSimData, withUniqueSimName } from './sim/SimContext';
+import { SimRegistry, EMPTY_REGISTRY } from './sim/registry';
+import { defaultCurveParams, newId } from './sim/model';
 import './index.css';
 
 export const App: React.FC = () => {
@@ -56,6 +59,9 @@ export const App: React.FC = () => {
   const [isSyncSettingsOpen, setIsSyncSettingsOpen] = useState(false);
   const [selectedTableCells, setSelectedTableCells] = useState<{ tableId: string; cellIndices: number[] } | null>(null);
   const pendingUnsortedBoardsRef = useRef<Set<string>>(new Set());
+  // Project-wide design data (variables, curves, collections); filled in by useSimData below.
+  const simRegistryRef = useRef<SimRegistry>(EMPTY_REGISTRY);
+  const reloadSimDataRef = useRef<() => void>(() => {});
   
   // Undo & Redo Stacks
   const [undoStack, setUndoStack] = useState<Element[][]>([]);
@@ -249,6 +255,8 @@ export const App: React.FC = () => {
   const refreshRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshCurrentBoardElementsRef = useRef<() => Promise<void>>(async () => {});
   const refreshCurrentBoardElements = useCallback(async () => {
+    // Design data on other boards may have changed too (variables are project-wide).
+    reloadSimDataRef.current();
     try {
       const activeBoardId = currentBoardIdRef.current;
       const data = await ipcService.getElementsForBoard(activeBoardId);
@@ -512,10 +520,13 @@ export const App: React.FC = () => {
       offsetY = targetY - minY;
     }
 
+    const takenNames = new Set<string>();
     const newElements: Element[] = clipboardElements.map((item, idx) => {
       const newId = crypto.randomUUID();
+      const copied = JSON.parse(JSON.stringify(item));
       const newEl: Element = {
-        ...JSON.parse(JSON.stringify(item)),
+        ...copied,
+        content: withUniqueSimName(copied, simRegistryRef.current, takenNames),
         id: newId,
         board_id: currentBoardId || item.board_id,
         x: targetX !== undefined && targetY !== undefined ? item.x + offsetX : item.x + 30 * (idx + 1),
@@ -980,7 +991,11 @@ export const App: React.FC = () => {
       width: el.width,
       height: el.height,
       z_index: (el.z_index || 10) + 1,
-      content: { ...el.content, title: el.content.title ? `${el.content.title} (Copy)` : undefined },
+      content: withUniqueSimName(
+        { element_type: el.element_type, content: { ...el.content, title: el.content.title ? `${el.content.title} (Copy)` : undefined } },
+        simRegistryRef.current,
+        new Set(),
+      ),
       style: { ...el.style },
     });
     setElements((prev) => [...prev, newEl]);
@@ -1150,6 +1165,45 @@ export const App: React.FC = () => {
       initialContent = { cells: { 1: 'Concept', 2: 'Status', 3: 'Owner', 4: 'Combat', 5: 'Done', 6: 'Alex' } };
       defaultWidth = 340;
       defaultHeight = 130;
+    } else if (tool === 'variable') {
+      elementType = 'variable';
+      initialContent = { name: simRegistryRef.current.uniqueName('new_variable'), expr: '10', unit: '', description: '' };
+      defaultWidth = 280;
+      defaultHeight = 96;
+    } else if (tool === 'curve') {
+      elementType = 'curve';
+      initialContent = {
+        name: simRegistryRef.current.uniqueName('cost_curve'),
+        kind: 'exponential',
+        params: defaultCurveParams('exponential'),
+        points: [{ x: 0, y: 10 }, { x: 10, y: 40 }, { x: 20, y: 100 }],
+        interpolation: 'linear',
+        x_min: '0',
+        x_max: '20',
+        x_label: 'Level',
+        y_label: 'Cost',
+        integer_x: true,
+        overlay: [],
+      };
+      defaultWidth = 380;
+      defaultHeight = 300;
+    } else if (tool === 'collection') {
+      elementType = 'collection';
+      const nameField = newId();
+      const valueField = newId();
+      initialContent = {
+        name: simRegistryRef.current.uniqueName('items'),
+        fields: [
+          { id: nameField, name: 'Name', type: 'text' },
+          { id: valueField, name: 'Cost', type: 'number' },
+        ],
+        rows: [
+          { id: newId(), values: { [nameField]: 'Example A', [valueField]: 10 } },
+          { id: newId(), values: { [nameField]: 'Example B', [valueField]: 25 } },
+        ],
+      };
+      defaultWidth = 420;
+      defaultHeight = 180;
     } else if (tool === 'comment') {
       elementType = 'comment';
       initialContent = { messages: [], is_pinned: false, pin_target_id: null, rel_x: 0, rel_y: 0 };
@@ -1213,7 +1267,7 @@ export const App: React.FC = () => {
       setSelectedElementId(newEl.id);
       setSelectedIds([newEl.id]);
 
-      if (tool === 'note' || tool === 'heading' || tool === 'link' || tool === 'task_list' || tool === 'nested_board') {
+      if (tool === 'note' || tool === 'heading' || tool === 'link' || tool === 'task_list' || tool === 'nested_board' || tool === 'variable') {
         setEditingElementId(newEl.id);
       }
     }
@@ -1551,7 +1605,53 @@ export const App: React.FC = () => {
   };
 
   const activeEditingElement = elements.find((x) => x.id === editingElementId) || null;
-  const isEditingMode = Boolean(editingElementId && activeEditingElement && activeEditingElement.element_type !== 'table');
+  const isEditingMode = Boolean(
+    editingElementId && activeEditingElement &&
+    !['table', 'variable', 'curve', 'collection', 'record'].includes(activeEditingElement.element_type)
+  );
+
+  const handleCreateRecordCard = async (collectionId: string, rowId: string, at: { x: number; y: number }) => {
+    recordHistory(elements);
+    // Find a free spot: step down from the requested position until the card overlaps nothing.
+    // Sizes come from the DOM where possible, since many cards grow to fit their content.
+    const W = 260;
+    const H = 150;
+    const rects = elements
+      .filter((e) => e.element_type !== 'line' && !e.style?.parent_column_id)
+      .map((e) => {
+        const dom = document.getElementById(`milanote-el-${e.id}`);
+        return { x: e.x, y: e.y, w: dom?.offsetWidth || e.width || 0, h: dom?.offsetHeight || e.height || 0 };
+      });
+    const overlaps = (x: number, y: number) =>
+      rects.some((r) => x < r.x + r.w + 16 && x + W + 16 > r.x && y < r.y + r.h + 16 && y + H + 16 > r.y);
+    let y = at.y;
+    for (let i = 0; i < 60 && overlaps(at.x, y); i++) y += 24;
+    const newEl = await ipcService.createElement({
+      board_id: currentBoardId,
+      element_type: 'record',
+      x: Math.round(at.x),
+      y: Math.round(y),
+      width: W,
+      height: 120,
+      z_index: elements.length + 10,
+      content: { collection_id: collectionId, row_id: rowId },
+      style: { color_tint: 'charcoal', parent_column_id: null },
+    });
+    setElements((prev) => [...prev, newEl]);
+    setSelectedElementId(newEl.id);
+    setSelectedIds([newEl.id]);
+    queueDebouncedSync(true);
+  };
+
+  const { api: simApi, reload: reloadSimData } = useSimData({
+    elements,
+    currentBoardId,
+    onLocalContentChange: handleContentChange,
+    onCreateRecordCard: handleCreateRecordCard,
+    onRemoteWrite: () => queueDebouncedSync(),
+  });
+  simRegistryRef.current = simApi.registry;
+  reloadSimDataRef.current = reloadSimData;
   const activeSelectedNote = elements.find((x) => x.id === selectedElementId && x.element_type === 'note') || null;
   const activeSelectedLink = elements.find((x) => x.id === selectedElementId && x.element_type === 'link') || null;
   const activeSelectedTask = elements.find((x) => x.id === selectedElementId && x.element_type === 'task_list') || null;
@@ -1563,6 +1663,7 @@ export const App: React.FC = () => {
   const activeSelectedTable = elements.find((x) => x.id === selectedElementId && x.element_type === 'table') || elements.find((x) => x.id === editingElementId && x.element_type === 'table') || null;
 
   return (
+    <SimProvider value={simApi}>
     <div className={`milanote-app-container ${isPresentationMode ? 'presentation-mode' : ''}`} onClick={() => setShowViewMenu(false)}>
       {/* Top Status Bar Padding Band for Mobile on Root Board (Image 1) */}
       {currentBoardId === 'root-board' && getDeviceCategory() === 'phone' && <div className="mobile-status-bar-filler" />}
@@ -2341,6 +2442,7 @@ export const App: React.FC = () => {
         onSyncApplied={refreshCurrentBoardElements}
       />
     </div>
+    </SimProvider>
   );
 };
 
