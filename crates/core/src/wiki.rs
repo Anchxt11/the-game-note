@@ -403,7 +403,10 @@ impl Database {
             )?
         };
         if !has_any {
-            for p in PACKS.iter().filter(|p| p.default_on) {
+            // Simulation first, so its types lead the lists (installed order = display order).
+            let mut defaults: Vec<_> = PACKS.iter().filter(|p| p.default_on).collect();
+            defaults.sort_by_key(|p| if p.id == "sim" { 0 } else { 1 });
+            for p in defaults {
                 self.install_type_pack(game_board_id, p.id)?;
             }
         }

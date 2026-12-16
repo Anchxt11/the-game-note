@@ -43,6 +43,11 @@ import {
 import { SimProvider, useSimData, withUniqueSimName } from './sim/SimContext';
 import { SimRegistry, EMPTY_REGISTRY } from './sim/registry';
 import { defaultCurveParams, newId } from './sim/model';
+import { WikiProvider, useWikiData, type PendingEntryCreate } from './wiki/WikiContext';
+import { EntryPanel } from './wiki/EntryPanel';
+import { NewEntryDialog } from './wiki/NewEntryDialog';
+import { TypesDialog } from './wiki/TypesDialog';
+import './wiki/wiki.css';
 import './index.css';
 
 export const App: React.FC = () => {
@@ -95,6 +100,13 @@ export const App: React.FC = () => {
       return CANONICAL_ROOT_BOARD_ID;
     } catch { return CANONICAL_ROOT_BOARD_ID; }
   });
+  // Wiki entries of the open board's game (each board under Home is a game).
+  const wiki = useWikiData(currentBoardId, {
+    // The backend archives the entry's cards too; drop them from the open board.
+    onEntryArchived: (entryId) => setElements((prev) => prev.filter((el) => !(el.element_type === 'entry' && el.content?.entry_id === entryId))),
+  });
+  const wikiRef = useRef(wiki);
+  wikiRef.current = wiki;
   const [boardHistory, setBoardHistory] = useState<Array<{ id: string; title: string }>>(() => {
     try {
       const stored = localStorage.getItem('milanote_board_history');
@@ -257,6 +269,7 @@ export const App: React.FC = () => {
   const refreshCurrentBoardElements = useCallback(async () => {
     // Design data on other boards may have changed too (variables are project-wide).
     reloadSimDataRef.current();
+    wikiRef.current.reload();
     try {
       const activeBoardId = currentBoardIdRef.current;
       const data = await ipcService.getElementsForBoard(activeBoardId);
@@ -1092,6 +1105,17 @@ export const App: React.FC = () => {
 
   const handleDropTool = async (tool: ToolType, x: number, y: number, targetColumnId?: string, isUnsorted: boolean = false, targetBoardId?: string) => {
     if (tool === 'line' && isUnsorted) return;
+    if (tool === 'entry') {
+      // Pick a type first; the card is placed once the entry exists (handleCreateEntryCard).
+      let boardId = currentBoardId;
+      if (targetBoardId) {
+        const bEl = elements.find(e => (e.id === targetBoardId || e.content?.target_board_id === targetBoardId) && e.element_type === 'nested_board');
+        boardId = bEl?.content?.target_board_id || targetBoardId;
+      }
+      wiki.setPendingCreate({ x, y, boardId, targetColumnId, isUnsorted });
+      setActiveTool('select');
+      return;
+    }
     recordHistory(elements);
     let elementType: any = tool;
     let initialContent: Record<string, any> = {};
@@ -1607,7 +1631,7 @@ export const App: React.FC = () => {
   const activeEditingElement = elements.find((x) => x.id === editingElementId) || null;
   const isEditingMode = Boolean(
     editingElementId && activeEditingElement &&
-    !['table', 'variable', 'curve', 'collection', 'record'].includes(activeEditingElement.element_type)
+    !['table', 'variable', 'curve', 'collection', 'record', 'entry'].includes(activeEditingElement.element_type)
   );
 
   const handleCreateRecordCard = async (collectionId: string, rowId: string, at: { x: number; y: number }) => {
@@ -1643,6 +1667,33 @@ export const App: React.FC = () => {
     queueDebouncedSync(true);
   };
 
+  /** Places a card for a freshly created wiki entry and opens its page. */
+  const handleCreateEntryCard = async (entryId: string, at: PendingEntryCreate) => {
+    recordHistory(elements);
+    const newEl = await ipcService.createElement({
+      board_id: at.boardId,
+      element_type: 'entry',
+      x: Math.round(at.x),
+      y: Math.round(at.y),
+      width: 260,
+      height: 110,
+      z_index: elements.length + 10,
+      content: { entry_id: entryId },
+      style: {
+        color_tint: 'charcoal',
+        parent_column_id: at.targetColumnId || null,
+        ...(at.isUnsorted ? { is_unsorted: true } : {}),
+      },
+    });
+    if (at.boardId === currentBoardId) {
+      setElements((prev) => [...prev, newEl]);
+      setSelectedElementId(newEl.id);
+      setSelectedIds([newEl.id]);
+    }
+    wiki.openEntry(entryId);
+    queueDebouncedSync(true);
+  };
+
   const { api: simApi, reload: reloadSimData } = useSimData({
     elements,
     currentBoardId,
@@ -1664,6 +1715,7 @@ export const App: React.FC = () => {
 
   return (
     <SimProvider value={simApi}>
+    <WikiProvider value={wiki}>
     <div className={`milanote-app-container ${isPresentationMode ? 'presentation-mode' : ''}`} onClick={() => setShowViewMenu(false)}>
       {/* Top Status Bar Padding Band for Mobile on Root Board (Image 1) */}
       {currentBoardId === 'root-board' && getDeviceCategory() === 'phone' && <div className="mobile-status-bar-filler" />}
@@ -2441,7 +2493,20 @@ export const App: React.FC = () => {
         onClose={() => setIsSyncSettingsOpen(false)}
         onSyncApplied={refreshCurrentBoardElements}
       />
+      <EntryPanel />
+      {wiki.pendingCreate && (
+        <NewEntryDialog
+          onCancel={() => wiki.setPendingCreate(null)}
+          onCreated={(entryId) => {
+            const at = wiki.pendingCreate;
+            wiki.setPendingCreate(null);
+            if (at) handleCreateEntryCard(entryId, at);
+          }}
+        />
+      )}
+      {wiki.typesDialogOpen && <TypesDialog />}
     </div>
+    </WikiProvider>
     </SimProvider>
   );
 };

@@ -7,6 +7,7 @@ import { VariableCard } from './sim/VariableCard';
 import { CurveCard } from './sim/CurveCard';
 import { CollectionCard } from './sim/CollectionCard';
 import { RecordCard } from './sim/RecordCard';
+import { EntryCard } from '../wiki/EntryCard';
 import { useSim } from '../sim/SimContext';
 import { interpolateHtml, interpolateText } from '../sim/interpolate';
 import { Element, ElementPositionUpdate, ToolType, TableSubTarget, CardColorTint, CARD_COLORS } from '../types';
@@ -927,6 +928,7 @@ export const TOOL_LABELS: Record<string, string> = {
   curve: 'Curve',
   collection: 'Collection',
   record: 'Record',
+  entry: 'Wiki entry',
 };
 
 export interface CanvasProps {
@@ -4642,6 +4644,9 @@ export const Canvas: React.FC<CanvasProps> = ({
     if (el.element_type === 'record') {
       return <RecordCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
     }
+    if (el.element_type === 'entry') {
+      return <EntryCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
+    }
 
     if (el.element_type === 'nested_board') {
       const isIconLocked = Boolean(el.content?.custom_icon_locked);
@@ -5761,7 +5766,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     const isCustomResizedVideo = el.element_type === 'link' && Boolean(el.content?.url && el.content.url.match(/youtube\.com|youtu\.be|vimeo|mp4|twitch/i)) && (el.height || 60) > 100;
 
     const isComment = el.element_type === 'comment';
-    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record';
+    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record' || el.element_type === 'entry';
     const isPinnedComment = isComment && Boolean(el.content?.is_pinned);
     const customBg = el.style?.background_color;
     const topStrip = el.style?.top_strip_color;

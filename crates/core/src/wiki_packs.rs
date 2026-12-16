@@ -353,7 +353,7 @@ pub static PACKS: &[Pack] = &[
                 "INT:number", "WIS:number", "CHA:number",
                 "Proficiency bonus:formula:2 + max(0, floor((cr - 1) / 4))",
                 "XP:number", "Actions:long_text", "Legendary actions:long_text"]),
-            t!("sheet_5e", "5e character sheet", "id-card", "#c1121f", [],
+            t!("sheet_5e", "5e character sheet", "contact", "#c1121f", [],
                ["Class:text", "Level:number", "STR:number", "DEX:number", "CON:number", "INT:number",
                 "WIS:number", "CHA:number", "Proficiency bonus:formula:2 + floor((level - 1) / 4)",
                 "HP:number", "AC:number", "Inventory:ref:*#item"]),
