@@ -10,6 +10,8 @@ pub mod transport;
 pub mod crypto;
 pub mod pairing;
 pub mod backup;
+pub mod wiki;
+pub mod wiki_packs;
 
 pub use backup::{BackupInfo, BackupManager};
 pub use error::{AppError, Result};
