@@ -7,8 +7,11 @@ import { VariableCard } from './sim/VariableCard';
 import { CurveCard } from './sim/CurveCard';
 import { CollectionCard } from './sim/CollectionCard';
 import { RecordCard } from './sim/RecordCard';
+import { EntryCard } from '../wiki/EntryCard';
 import { useSim } from '../sim/SimContext';
 import { interpolateHtml, interpolateText } from '../sim/interpolate';
+import { decorateMentions, linkUnlinkedMention } from '../wiki/mentionUtils';
+import { useWiki } from '../wiki/WikiContext';
 import { Element, ElementPositionUpdate, ToolType, TableSubTarget, CardColorTint, CARD_COLORS } from '../types';
 import { isTouchPrimary, isAndroid, isPhoneScreen, isTablet, isAndroidTablet, getDeviceCategory } from '../utils/platform';
 import { saveSelection, restoreSelection, SavedSelection } from '../utils/selectionUtils';
@@ -182,7 +185,10 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
   const cleanHtml = (rawText.replace(/<[^>]*>/g, '').trim() === '' && !hasFormatting) ? '' : rawText;
   // Outside editing, {{formula}} placeholders show live values from the project's design data.
   const { registry: simRegistry } = useSim();
-  const displayHtml = isEditing ? cleanHtml : interpolateHtml(cleanHtml, simRegistry);
+  // Outside editing, wiki mentions follow renamed entries and unlinked mentions are highlighted.
+  const { mentionIndex } = useWiki();
+  const decoratedHtml = useMemo(() => (isEditing ? cleanHtml : decorateMentions(cleanHtml, mentionIndex)), [isEditing, cleanHtml, mentionIndex]);
+  const displayHtml = isEditing ? cleanHtml : interpolateHtml(decoratedHtml, simRegistry);
   const lastHtmlRef = useRef<string>(cleanHtml);
   const prevEditingRef = useRef(isEditing);
 
@@ -194,8 +200,8 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
   const flushChanges = useCallback(() => {
     const el = editorRef.current;
     if (!el) return;
-    // Showing live {{value}} chips (not editing): the DOM isn't the note's source text.
-    if (el.querySelector('.gn-var-chip')) return;
+    // Showing live {{value}} chips or unlinked mentions (not editing): the DOM isn't the note's source text.
+    if (el.querySelector('.gn-var-chip, .gn-unlinked')) return;
     const text = el.textContent || '';
     const html = el.innerHTML;
     const hasFmt = html.includes('<ul') || html.includes('<ol') || html.includes('<li') || html.includes('text-align') || html.includes('&nbsp;') || html.includes('\u00A0') || html.includes('<h') || html.includes('<pre') || html.includes('<blockquote') || text.length > 0;
@@ -318,18 +324,30 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
       }}
       onPointerDown={(e) => {
         const target = e.target as HTMLElement;
-        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment')) {
+        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment') || target.closest('.gn-unlinked')) {
           e.stopPropagation();
         }
       }}
       onMouseDown={(e) => {
         const target = e.target as HTMLElement;
-        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment')) {
+        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment') || target.closest('.gn-unlinked')) {
           e.stopPropagation();
         }
       }}
       onClick={(e) => {
         const target = e.target as HTMLElement;
+        const unlinked = target.closest('.gn-unlinked') as HTMLElement | null;
+        if (unlinked && !isEditing) {
+          e.stopPropagation();
+          const entryId = unlinked.getAttribute('data-entry');
+          const cur = contentRef.current;
+          if (entryId) {
+            const next = linkUnlinkedMention(cur.text || '', mentionIndex, entryId);
+            if (next !== cur.text) onContentChangeRef.current(id, { ...cur, text: next });
+          }
+          return;
+        }
+        if (target.closest('.gn-mention')) return;
         const commentSpan = target.closest('.milanote-inline-comment') as HTMLElement | null;
         if (commentSpan) {
           e.stopPropagation();
@@ -927,6 +945,7 @@ export const TOOL_LABELS: Record<string, string> = {
   curve: 'Curve',
   collection: 'Collection',
   record: 'Record',
+  entry: 'Wiki entry',
 };
 
 export interface CanvasProps {
@@ -4642,6 +4661,9 @@ export const Canvas: React.FC<CanvasProps> = ({
     if (el.element_type === 'record') {
       return <RecordCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
     }
+    if (el.element_type === 'entry') {
+      return <EntryCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
+    }
 
     if (el.element_type === 'nested_board') {
       const isIconLocked = Boolean(el.content?.custom_icon_locked);
@@ -5761,7 +5783,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     const isCustomResizedVideo = el.element_type === 'link' && Boolean(el.content?.url && el.content.url.match(/youtube\.com|youtu\.be|vimeo|mp4|twitch/i)) && (el.height || 60) > 100;
 
     const isComment = el.element_type === 'comment';
-    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record';
+    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record' || el.element_type === 'entry';
     const isPinnedComment = isComment && Boolean(el.content?.is_pinned);
     const customBg = el.style?.background_color;
     const topStrip = el.style?.top_strip_color;

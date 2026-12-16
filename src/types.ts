@@ -22,7 +22,8 @@ export type ElementType =
   | 'variable'
   | 'curve'
   | 'collection'
-  | 'record';
+  | 'record'
+  | 'entry';
 
 export type CardColorTint =
   | 'charcoal'

@@ -178,19 +178,21 @@ pub fn validate_crr_table_and_column(table: &str, cid: &str) -> Result<(), Proto
     // In cr-sqlite, cid "-1" represents a row-level delete tombstone metadata entry.
     if cid == "-1" {
         match table {
-            "boards" | "elements" | "task_list_items" | "connectors" => return Ok(()),
+            "boards" | "elements" | "task_list_items" | "connectors" | "entry_types" | "entry_fields"
+            | "entry_templates" | "entries" | "entry_values" | "wiki_folders" | "wiki_packs" => return Ok(()),
             _ => return Err(ProtocolError::InvalidPayload(format!("Unknown CRR table: {}", table))),
         }
     }
 
     match table {
         "boards" => match cid {
-            "id" | "parent_board_id" | "title" | "color_theme" | "created_at" | "updated_at" => Ok(()),
+            "id" | "parent_board_id" | "title" | "color_theme" | "created_at" | "updated_at"
+            | "archived_at" => Ok(()),
             _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'boards'", cid))),
         },
         "elements" => match cid {
             "id" | "board_id" | "element_type" | "x" | "y" | "width" | "height" | "z_index"
-            | "content" | "style" | "created_at" | "updated_at" => Ok(()),
+            | "content" | "style" | "created_at" | "updated_at" | "archived_at" => Ok(()),
             _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'elements'", cid))),
         },
         "task_list_items" => match cid {
@@ -200,6 +202,39 @@ pub fn validate_crr_table_and_column(table: &str, cid: &str) -> Result<(), Proto
         "connectors" => match cid {
             "id" | "board_id" | "from_element_id" | "to_element_id" | "style" => Ok(()),
             _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'connectors'", cid))),
+        },
+        "entry_types" => match cid {
+            "id" | "game_board_id" | "name" | "icon" | "color" | "parent_type_id" | "pack"
+            | "order_index" | "archived_at" | "created_at" | "updated_at" => Ok(()),
+            _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'entry_types'", cid))),
+        },
+        "entry_fields" => match cid {
+            "id" | "type_id" | "name" | "kind" | "options" | "target_type_id" | "expr" | "unit"
+            | "order_index" | "archived_at" => Ok(()),
+            _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'entry_fields'", cid))),
+        },
+        "entry_templates" => match cid {
+            "id" | "type_id" | "name" | "body_html" | "defaults" | "order_index" | "archived_at" => Ok(()),
+            _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'entry_templates'", cid))),
+        },
+        "entries" => match cid {
+            "id" | "game_board_id" | "type_id" | "title" | "code_name" | "aliases" | "body_html"
+            | "image_ref" | "icon" | "folder_id" | "pinned" | "created_by" | "updated_by"
+            | "archived_at" | "created_at" | "updated_at" => Ok(()),
+            _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'entries'", cid))),
+        },
+        "entry_values" => match cid {
+            "entry_id" | "field_id" | "value" => Ok(()),
+            _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'entry_values'", cid))),
+        },
+        "wiki_folders" => match cid {
+            "id" | "game_board_id" | "parent_id" | "name" | "icon" | "color" | "order_index"
+            | "archived_at" => Ok(()),
+            _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'wiki_folders'", cid))),
+        },
+        "wiki_packs" => match cid {
+            "id" | "game_board_id" | "pack" | "installed_at" => Ok(()),
+            _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'wiki_packs'", cid))),
         },
         _ => Err(ProtocolError::InvalidPayload(format!("Forbidden or non-CRR table: {}", table))),
     }

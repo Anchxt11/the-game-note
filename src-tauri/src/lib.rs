@@ -1,5 +1,6 @@
 mod commands;
 mod sync_state;
+mod wiki_commands;
 
 use std::sync::Arc;
 use milanote_core::crypto::SyncKeys;
@@ -35,6 +36,14 @@ pub fn run() {
 
             let db = Database::open_path(&db_path)
                 .expect("Fatal: failed to open SQLite database");
+
+            // Items in the Archive for more than 30 days are deleted for good.
+            let archive_cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+            match db.purge_archive_older_than(&archive_cutoff) {
+                Ok(n) if n > 0 => println!("Purged {} archived item(s) older than 30 days", n),
+                Ok(_) => {}
+                Err(e) => eprintln!("Archive purge failed: {}", e),
+            }
 
             let files_dir = app_data_dir.join("files");
             let storage = FileStorage::open_dir(&files_dir)
@@ -394,6 +403,32 @@ pub fn run() {
             commands::list_backups,
             commands::restore_backup,
             commands::export_backup,
+            // Wiki entries
+            wiki_commands::resolve_game_board,
+            wiki_commands::list_type_packs,
+            wiki_commands::ensure_game_wiki,
+            wiki_commands::get_wiki_schema,
+            wiki_commands::install_type_pack,
+            wiki_commands::upsert_entry_type,
+            wiki_commands::upsert_entry_field,
+            wiki_commands::upsert_entry_template,
+            wiki_commands::upsert_wiki_folder,
+            wiki_commands::upsert_entry,
+            wiki_commands::create_entry_from_template,
+            wiki_commands::set_entry_value,
+            wiki_commands::get_entry,
+            wiki_commands::list_entries,
+            wiki_commands::replace_entry_links,
+            wiki_commands::get_backlinks,
+            wiki_commands::add_revision,
+            wiki_commands::list_revisions,
+            wiki_commands::restore_entry_revision,
+            wiki_commands::archive_entry,
+            wiki_commands::archive_entry_type,
+            wiki_commands::list_archive,
+            wiki_commands::restore_archived,
+            wiki_commands::purge_archived,
+            wiki_commands::purge_old_archive,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
