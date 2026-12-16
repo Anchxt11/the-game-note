@@ -271,6 +271,8 @@ pub struct Backlink {
     pub snippet: String,
     /// Board the source sits on (elements) or the source entry's title (entries).
     pub context: Option<String>,
+    /// For "element" sources: the board to open.
+    pub board_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

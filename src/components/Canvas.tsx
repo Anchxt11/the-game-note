@@ -10,6 +10,8 @@ import { RecordCard } from './sim/RecordCard';
 import { EntryCard } from '../wiki/EntryCard';
 import { useSim } from '../sim/SimContext';
 import { interpolateHtml, interpolateText } from '../sim/interpolate';
+import { decorateMentions, linkUnlinkedMention } from '../wiki/mentionUtils';
+import { useWiki } from '../wiki/WikiContext';
 import { Element, ElementPositionUpdate, ToolType, TableSubTarget, CardColorTint, CARD_COLORS } from '../types';
 import { isTouchPrimary, isAndroid, isPhoneScreen, isTablet, isAndroidTablet, getDeviceCategory } from '../utils/platform';
 import { saveSelection, restoreSelection, SavedSelection } from '../utils/selectionUtils';
@@ -183,7 +185,10 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
   const cleanHtml = (rawText.replace(/<[^>]*>/g, '').trim() === '' && !hasFormatting) ? '' : rawText;
   // Outside editing, {{formula}} placeholders show live values from the project's design data.
   const { registry: simRegistry } = useSim();
-  const displayHtml = isEditing ? cleanHtml : interpolateHtml(cleanHtml, simRegistry);
+  // Outside editing, wiki mentions follow renamed entries and unlinked mentions are highlighted.
+  const { mentionIndex } = useWiki();
+  const decoratedHtml = useMemo(() => (isEditing ? cleanHtml : decorateMentions(cleanHtml, mentionIndex)), [isEditing, cleanHtml, mentionIndex]);
+  const displayHtml = isEditing ? cleanHtml : interpolateHtml(decoratedHtml, simRegistry);
   const lastHtmlRef = useRef<string>(cleanHtml);
   const prevEditingRef = useRef(isEditing);
 
@@ -195,8 +200,8 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
   const flushChanges = useCallback(() => {
     const el = editorRef.current;
     if (!el) return;
-    // Showing live {{value}} chips (not editing): the DOM isn't the note's source text.
-    if (el.querySelector('.gn-var-chip')) return;
+    // Showing live {{value}} chips or unlinked mentions (not editing): the DOM isn't the note's source text.
+    if (el.querySelector('.gn-var-chip, .gn-unlinked')) return;
     const text = el.textContent || '';
     const html = el.innerHTML;
     const hasFmt = html.includes('<ul') || html.includes('<ol') || html.includes('<li') || html.includes('text-align') || html.includes('&nbsp;') || html.includes('\u00A0') || html.includes('<h') || html.includes('<pre') || html.includes('<blockquote') || text.length > 0;
@@ -319,18 +324,30 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
       }}
       onPointerDown={(e) => {
         const target = e.target as HTMLElement;
-        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment')) {
+        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment') || target.closest('.gn-unlinked')) {
           e.stopPropagation();
         }
       }}
       onMouseDown={(e) => {
         const target = e.target as HTMLElement;
-        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment')) {
+        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment') || target.closest('.gn-unlinked')) {
           e.stopPropagation();
         }
       }}
       onClick={(e) => {
         const target = e.target as HTMLElement;
+        const unlinked = target.closest('.gn-unlinked') as HTMLElement | null;
+        if (unlinked && !isEditing) {
+          e.stopPropagation();
+          const entryId = unlinked.getAttribute('data-entry');
+          const cur = contentRef.current;
+          if (entryId) {
+            const next = linkUnlinkedMention(cur.text || '', mentionIndex, entryId);
+            if (next !== cur.text) onContentChangeRef.current(id, { ...cur, text: next });
+          }
+          return;
+        }
+        if (target.closest('.gn-mention')) return;
         const commentSpan = target.closest('.milanote-inline-comment') as HTMLElement | null;
         if (commentSpan) {
           e.stopPropagation();

@@ -3,6 +3,9 @@ import { resolveBoardId } from '../services/ipc';
 import { wikiApi } from './api';
 import type { Entry, EntryField, EntryType, EntryWithValues, WikiSchema } from './types';
 import { newId } from '../sim/model';
+import { buildMentionIndex, mentionIndexKey, type MentionIndex } from './mentionUtils';
+
+const UNLINKED_KEY = 'gn_unlinked_mentions';
 
 /** Where a new entry card should land once the user has picked a type. */
 export interface PendingEntryCreate {
@@ -48,6 +51,12 @@ export interface WikiApi {
   setPendingCreate: (p: PendingEntryCreate | null) => void;
   /** Applies a schema returned by a command (after editing types). */
   setSchema: (schema: WikiSchema) => void;
+  /** Titles for mentions and the name matcher for unlinked mentions. */
+  mentionIndex: MentionIndex;
+  unlinkedMentions: boolean;
+  setUnlinkedMentions: (on: boolean) => void;
+  /** Goes to a card on a board (from the backlinks list). */
+  openElement: (boardId: string, elementId: string) => void;
 }
 
 const noop = () => {};
@@ -74,6 +83,10 @@ const WikiContext = createContext<WikiApi>({
   pendingCreate: null,
   setPendingCreate: noop,
   setSchema: noop,
+  mentionIndex: { titles: new Map(), matcher: null },
+  unlinkedMentions: false,
+  setUnlinkedMentions: noop,
+  openElement: noop,
 });
 
 export const useWiki = () => useContext(WikiContext);
@@ -86,7 +99,7 @@ const ENTRY_SAVE_DELAY = 400;
  */
 export const WikiProvider = WikiContext.Provider;
 
-export const useWikiData = (currentBoardId: string, opts: { onEntryArchived?: (entryId: string) => void } = {}): WikiApi => {
+export const useWikiData = (currentBoardId: string, opts: { onEntryArchived?: (entryId: string) => void; onOpenElement?: (boardId: string, elementId: string) => void } = {}): WikiApi => {
   const optsRef = useRef(opts);
   optsRef.current = opts;
   const [gameBoardId, setGameBoardId] = useState<string | null>(null);
@@ -291,6 +304,24 @@ export const useWikiData = (currentBoardId: string, opts: { onEntryArchived?: (e
     return () => window.removeEventListener('beforeunload', flushAll);
   }, [flushEntry]);
 
+  const [unlinkedMentions, setUnlinkedState] = useState(() => {
+    try { return localStorage.getItem(UNLINKED_KEY) !== '0'; } catch { return true; }
+  });
+  const setUnlinkedMentions = useCallback((on: boolean) => {
+    setUnlinkedState(on);
+    try { localStorage.setItem(UNLINKED_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+  }, []);
+  // Rebuilt only when a title or alias changes, not on every body edit.
+  const indexKey = useMemo(() => mentionIndexKey(entries.values()), [entries]);
+  const mentionIndex = useMemo(
+    () => buildMentionIndex(entriesRef.current.values(), unlinkedMentions),
+    [indexKey, unlinkedMentions], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const openElement = useCallback((boardId: string, elementId: string) => {
+    setOpenEntryId(null);
+    optsRef.current.onOpenElement?.(boardId, elementId);
+  }, []);
+
   const setTypesDialogOpen = useCallback((open: boolean, focusTypeId: string | null = null) => {
     setTypesDialogFocus(focusTypeId);
     setTypesDialogOpenState(open);
@@ -319,6 +350,10 @@ export const useWikiData = (currentBoardId: string, opts: { onEntryArchived?: (e
     pendingCreate,
     setPendingCreate,
     setSchema,
+    mentionIndex,
+    unlinkedMentions,
+    setUnlinkedMentions,
+    openElement,
   };
 
   return value;

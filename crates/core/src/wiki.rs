@@ -679,9 +679,53 @@ impl Database {
         Ok(())
     }
 
+    /// Rebuilds the local link index from note/comment HTML on boards and entry bodies.
+    /// Mentions are `<a … data-entry="<entry id>" …>text</a>`. Cheap enough to run before
+    /// every backlinks query, which keeps the index right after sync with no bookkeeping.
+    pub fn reindex_entry_links(&self) -> Result<()> {
+        let sources: Vec<(String, String, String)> = {
+            let conn = self.conn.lock().unwrap();
+            let mut out = Vec::new();
+            let mut stmt = conn.prepare(
+                "SELECT id, content FROM elements WHERE archived_at IS NULL
+                 AND element_type IN ('note', 'comment', 'task_list', 'image') AND content LIKE '%data-entry=%'",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (id, content) = row?;
+                out.push(("element".to_string(), id.to_string(), content));
+            }
+            let mut stmt = conn.prepare(
+                "SELECT id, body_html FROM entries WHERE archived_at IS NULL AND body_html LIKE '%data-entry=%'",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (id, body) = row?;
+                out.push(("entry".to_string(), id, body));
+            }
+            out
+        };
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM entry_links", [])?;
+        for (kind, id, html) in sources {
+            // Element content is JSON; mentions sit inside its string values (note text, caption…).
+            let html = if kind == "element" { mention_strings(&html) } else { html };
+            for l in extract_mentions(&html) {
+                tx.execute(
+                    "INSERT INTO entry_links (source_kind, source_id, target_entry_id, snippet) VALUES (?1, ?2, ?3, ?4)",
+                    params![kind, id, l.target_entry_id, l.snippet],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Places that mention an entry: notes on boards and other entries (body links),
     /// plus entries whose reference properties point at it.
     pub fn get_backlinks(&self, entry_id: &str) -> Result<Vec<Backlink>> {
+        self.reindex_entry_links()?;
         let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
 
@@ -692,22 +736,37 @@ impl Database {
                       ELSE (SELECT b.title FROM elements el JOIN boards b ON b.id = el.board_id
                             WHERE (el.id = l.source_id OR lower(hex(el.id)) = replace(lower(l.source_id), '-', ''))
                               AND el.archived_at IS NULL LIMIT 1)
+                    END,
+                    CASE l.source_kind
+                      WHEN 'entry' THEN NULL
+                      ELSE (SELECT el.board_id FROM elements el
+                            WHERE (el.id = l.source_id OR lower(hex(el.id)) = replace(lower(l.source_id), '-', ''))
+                            LIMIT 1)
                     END
              FROM entry_links l WHERE l.target_entry_id = ?1",
         )?;
         let rows = stmt.query_map(params![entry_id], |r| {
+            let board: Option<rusqlite::types::Value> = r.get(5)?;
+            let board_id = match board {
+                Some(rusqlite::types::Value::Blob(b)) if b.len() == 16 => {
+                    Uuid::from_slice(&b).ok().map(|u| u.to_string())
+                }
+                Some(rusqlite::types::Value::Text(t)) => Some(t),
+                _ => None,
+            };
             Ok(Backlink {
                 source_kind: r.get(0)?,
                 source_id: r.get(1)?,
                 target_entry_id: r.get(2)?,
                 snippet: r.get(3)?,
                 context: r.get(4)?,
+                board_id,
             })
         })?;
         for b in rows {
             let b = b?;
-            // Skip links from archived sources (context is NULL then).
-            if b.context.is_some() {
+            // Skip links from archived sources (context is NULL then) and self-links.
+            if b.context.is_some() && !(b.source_kind == "entry" && b.source_id == entry_id) {
                 out.push(b);
             }
         }
@@ -731,6 +790,7 @@ impl Database {
                 target_entry_id: entry_id.to_string(),
                 snippet: field_name,
                 context: Some(title),
+                board_id: None,
             });
         }
         Ok(out)
@@ -1150,20 +1210,90 @@ fn element_title(kind: &str, content: &str) -> String {
     kind.replace('_', " ")
 }
 
-fn strip_html(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for c in s.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(c),
+/// Finds `data-entry="<id>"` mentions in HTML, with a plain-text snippet around each.
+pub fn extract_mentions(html: &str) -> Vec<LinkTarget> {
+    let mut out: Vec<LinkTarget> = Vec::new();
+    let needle = "data-entry=\"";
+    let mut pos = 0;
+    while let Some(i) = html[pos..].find(needle) {
+        let start = pos + i + needle.len();
+        let Some(len) = html[start..].find('"') else { break };
+        let id = html[start..start + len].to_string();
+        pos = start + len;
+        if id.is_empty() || out.iter().any(|l| l.target_entry_id == id) {
+            continue;
+        }
+        // Snippet: the text of the block around the mention.
+        let block_start = ["<p", "<div", "<li", "<br", "\n"]
+            .iter()
+            .filter_map(|t| html[..start].rfind(t))
+            .max()
+            .unwrap_or(0);
+        let rest = &html[pos..];
+        let block_end = ["</p>", "</div>", "</li>", "<br"]
+            .iter()
+            .filter_map(|t| rest.find(t))
+            .min()
+            .map(|e| pos + e)
+            .unwrap_or(html.len());
+        let text = strip_html(&html[block_start..block_end]);
+        let snippet: String = if text.chars().count() > 160 {
+            text.chars().take(157).collect::<String>() + "…"
+        } else {
+            text
+        };
+        out.push(LinkTarget { target_entry_id: id, snippet });
+    }
+    out
+}
+
+/// The string values of element content JSON that hold mentions, joined as blocks.
+fn mention_strings(content: &str) -> String {
+    fn walk(v: &JsonValue, out: &mut Vec<String>) {
+        match v {
+            JsonValue::String(s) if s.contains("data-entry=") => out.push(s.clone()),
+            JsonValue::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            JsonValue::Object(o) => o.values().for_each(|x| walk(x, out)),
             _ => {}
         }
     }
+    match serde_json::from_str::<JsonValue>(content) {
+        Ok(v) => {
+            let mut out = Vec::new();
+            walk(&v, &mut out);
+            out.join("\n")
+        }
+        Err(_) => content.replace("\\\"", "\""),
+    }
+}
+
+/// Plain text of an HTML fragment: block tags become spaces, common entities are decoded.
+fn strip_html(s: &str) -> String {
+    const BLOCK: [&str; 12] = ["p", "div", "li", "br", "h1", "h2", "h3", "h4", "ul", "ol", "tr", "td"];
+    let mut out = String::with_capacity(s.len());
+    let mut tag: Option<String> = None;
+    for c in s.chars() {
+        match (&mut tag, c) {
+            (None, '<') => tag = Some(String::new()),
+            (Some(t), '>') => {
+                let name: String = t.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                if BLOCK.contains(&name.to_ascii_lowercase().as_str()) {
+                    out.push(' ');
+                }
+                tag = None;
+            }
+            (Some(t), c) => t.push(c),
+            (None, c) => out.push(c),
+        }
+    }
+    let out = out
+        .replace("&nbsp;", " ")
+        .replace('\u{a0}', " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -1179,7 +1309,29 @@ mod tests {
     }
 
     #[test]
+    fn extracts_mentions() {
+        let html = r#"<p>Smelt <a class="gn-mention" data-entry="ore-1" contenteditable="false">iron ore</a> here.</p><p>Uses <a data-entry="sm-2">Smelter</a> and <a data-entry="ore-1">ore</a></p>"#;
+        let links = extract_mentions(html);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].target_entry_id, "ore-1");
+        assert_eq!(links[0].snippet, "Smelt iron ore here.");
+        assert_eq!(links[1].target_entry_id, "sm-2");
+        assert_eq!(links[1].snippet, "Uses Smelter and ore");
+    }
+
+    #[test]
     fn strips_html() {
         assert_eq!(strip_html("<p>Hello <b>world</b></p>"), "Hello world");
+        assert_eq!(strip_html("<b>Iron</b>s &amp; <a>Ore</a>&nbsp;here<br>next"), "Irons & Ore here next");
+    }
+
+    #[test]
+    fn reads_mentions_from_element_json() {
+        let content = r#"{"text":"Link <a class=\"gn-mention\" data-entry=\"e1\">Ore</a>&nbsp;now","color":"x"}"#;
+        let html = mention_strings(content);
+        let m = extract_mentions(&html);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].target_entry_id, "e1");
+        assert_eq!(m[0].snippet, "Link Ore now");
     }
 }

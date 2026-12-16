@@ -83,13 +83,20 @@ export const TypesDialog: React.FC = () => {
         <div className="gn-modal-head">
           <div className="gn-tabs">
             <button className={tab === 'types' ? 'on' : ''} onClick={() => setTab('types')}>Types and properties</button>
-            <button className={tab === 'packs' ? 'on' : ''} onClick={() => setTab('packs')}>Packs</button>
+            <button className={tab === 'packs' ? 'on' : ''} onClick={() => setTab('packs')}>Packs and settings</button>
           </div>
           <button className="gn-icon-btn" onClick={close}><X size={16} /></button>
         </div>
 
         {tab === 'packs' ? (
           <div className="gn-packs">
+            <label className="gn-setting-row">
+              <input type="checkbox" checked={wiki.unlinkedMentions} onChange={(e) => wiki.setUnlinkedMentions(e.target.checked)} />
+              <span>
+                <span className="gn-pack-name">Highlight unlinked mentions</span>
+                <span className="gn-muted"> · Notes that name an entry without linking it show the name underlined. Click it to link.</span>
+              </span>
+            </label>
             <p className="gn-muted">Packs add ready-made types to this game's wiki. Installing one again restores any of its types you archived.</p>
             {packs.map((p) => {
               const installed = schema.installed_packs.includes(p.id);

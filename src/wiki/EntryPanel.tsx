@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Archive, Settings2, Bold, Italic, Heading2, Heading3, List, ListOrdered, Pin, PinOff } from 'lucide-react';
+import { X, Archive, Settings2, Bold, Italic, Heading2, Heading3, List, ListOrdered, Pin, PinOff, RefreshCw, StickyNote, BookOpen, ListTree } from 'lucide-react';
 import { useWiki } from './WikiContext';
 import { wikiApi } from './api';
 import { PropertyEditor, TextInput } from './PropertyEditor';
 import { WikiIcon } from './wikiUtils';
-import type { EntryWithValues } from './types';
+import type { Backlink, EntryWithValues } from './types';
 
 /** How long after the last edit a version-history snapshot is taken. */
 const REVISION_IDLE_MS = 30_000;
@@ -78,6 +78,7 @@ export const EntryPanel: React.FC = () => {
   return (
     <aside
       className="gn-entry-panel"
+      data-entry-page={entry.id}
       style={{ ['--gn-entry-color' as any]: color }}
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
@@ -143,11 +144,79 @@ export const EntryPanel: React.FC = () => {
 
         <RichBody key={entry.id} html={entry.body_html} onChange={(html) => wiki.updateEntry(entry.id, { body_html: html })} />
 
+        <Backlinks entryId={entry.id} />
+
         <div className="gn-entry-footer">
           Created {new Date(entry.created_at).toLocaleString()} · Edited {new Date(entry.updated_at).toLocaleString()}
         </div>
       </div>
     </aside>
+  );
+};
+
+const BACKLINK_ICON = { element: StickyNote, entry: BookOpen, property: ListTree } as const;
+
+/** "Mentioned in": notes, other entries and reference properties that point here. */
+const Backlinks: React.FC<{ entryId: string }> = ({ entryId }) => {
+  const wiki = useWiki();
+  const [links, setLinks] = useState<Backlink[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = async () => {
+    setBusy(true);
+    try {
+      setLinks(await wikiApi.getBacklinks(entryId));
+    } catch (e) {
+      console.warn('Backlinks failed', e);
+      setLinks([]);
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    setLinks(null);
+    // Give pending note and entry saves a moment to land first.
+    const t = setTimeout(load, 250);
+    return () => clearTimeout(t);
+  }, [entryId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const open = (b: Backlink) => {
+    if (b.source_kind === 'element') {
+      if (b.board_id) wiki.openElement(b.board_id, b.source_id);
+    } else {
+      wiki.openEntry(b.source_id);
+    }
+  };
+  const label = (b: Backlink) => {
+    if (b.source_kind === 'property') return `${b.context ?? 'Entry'} · ${b.snippet}`;
+    if (b.source_kind === 'entry') return b.context ?? 'Entry';
+    return b.context ? `Note on ${b.context}` : 'Note';
+  };
+
+  return (
+    <div className="gn-backlinks">
+      <div className="gn-backlinks-head">
+        <span>Mentioned in{links && links.length > 0 ? ` (${links.length})` : ''}</span>
+        <button className="gn-icon-btn" title="Refresh" onClick={load} disabled={busy}><RefreshCw size={13} className={busy ? 'gn-spin' : ''} /></button>
+      </div>
+      {links === null ? (
+        <div className="gn-muted">Looking…</div>
+      ) : links.length === 0 ? (
+        <div className="gn-muted">Nothing links here yet. Type @ in a note or another entry to link it.</div>
+      ) : (
+        links.map((b, i) => {
+          const Icon = BACKLINK_ICON[b.source_kind] ?? StickyNote;
+          return (
+            <button key={`${b.source_kind}-${b.source_id}-${i}`} className="gn-backlink" onClick={() => open(b)}>
+              <Icon size={13} className="gn-backlink-icon" />
+              <span className="gn-backlink-text">
+                <span className="gn-backlink-label">{label(b)}</span>
+                {b.source_kind !== 'property' && b.snippet && <span className="gn-backlink-snippet">{b.snippet}</span>}
+              </span>
+            </button>
+          );
+        })
+      )}
+    </div>
   );
 };
 
@@ -185,8 +254,9 @@ export const RichBody: React.FC<{ html: string; onChange: (html: string) => void
   const lastHtml = useRef(html);
 
   useEffect(() => {
-    // Only overwrite the DOM when the change came from outside (sync, restore).
-    if (ref.current && html !== lastHtml.current) {
+    // Only overwrite the DOM when the change came from outside (sync, restore), and not
+    // while the user is typing in it: a late echo of an older save would undo keystrokes.
+    if (ref.current && html !== lastHtml.current && document.activeElement !== ref.current) {
       ref.current.innerHTML = html;
       lastHtml.current = html;
     }

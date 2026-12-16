@@ -137,8 +137,12 @@ export interface Backlink {
   source_kind: 'element' | 'entry' | 'property';
   source_id: string;
   target_entry_id: string;
+  /** The text around the mention, or the property name for 'property'. */
   snippet: string;
+  /** Board title for 'element', the source entry's title otherwise. */
   context: string | null;
+  /** Board holding the element, for 'element'. */
+  board_id: string | null;
 }
 
 export interface Revision {

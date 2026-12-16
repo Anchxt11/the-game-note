@@ -46,6 +46,7 @@ import { defaultCurveParams, newId } from './sim/model';
 import { WikiProvider, useWikiData, type PendingEntryCreate } from './wiki/WikiContext';
 import { EntryPanel } from './wiki/EntryPanel';
 import { NewEntryDialog } from './wiki/NewEntryDialog';
+import { MentionLayer } from './wiki/MentionLayer';
 import { TypesDialog } from './wiki/TypesDialog';
 import './wiki/wiki.css';
 import './index.css';
@@ -104,7 +105,10 @@ export const App: React.FC = () => {
   const wiki = useWikiData(currentBoardId, {
     // The backend archives the entry's cards too; drop them from the open board.
     onEntryArchived: (entryId) => setElements((prev) => prev.filter((el) => !(el.element_type === 'entry' && el.content?.entry_id === entryId))),
+    // "Mentioned in" on an entry page: go to the note that mentions it.
+    onOpenElement: (boardId, elementId) => openElementRef.current(boardId, elementId),
   });
+  const openElementRef = useRef<(boardId: string, elementId: string) => void>(() => {});
   const wikiRef = useRef(wiki);
   wikiRef.current = wiki;
   const [boardHistory, setBoardHistory] = useState<Array<{ id: string; title: string }>>(() => {
@@ -671,6 +675,14 @@ export const App: React.FC = () => {
       });
     }
   }, []);
+
+  openElementRef.current = (boardId: string, elementId: string) => {
+    if (boardId !== currentBoardId) handleSwitchBoard(boardId, undefined, false);
+    setTimeout(() => {
+      setSelectedElementId(elementId);
+      setSelectedIds([elementId]);
+    }, 80);
+  };
 
   const handleOpenBoard = useCallback((targetBoardId: string, keepSelection: boolean = false) => {
     const el = elements.find((x) => x.id === targetBoardId || x.content?.target_board_id === targetBoardId);
@@ -2494,6 +2506,7 @@ export const App: React.FC = () => {
         onSyncApplied={refreshCurrentBoardElements}
       />
       <EntryPanel />
+      <MentionLayer />
       {wiki.pendingCreate && (
         <NewEntryDialog
           onCancel={() => wiki.setPendingCreate(null)}

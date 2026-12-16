@@ -196,31 +196,28 @@ fn backlinks_from_notes_entries_and_properties() {
     let recipe = db.upsert_entry(&entry(&gid, Some(recipe_t.id.clone()), "Iron Ingot")).unwrap();
     db.set_entry_value(&recipe.id, &inputs.id, &json!([{ "id": ore.id, "qty": 1 }])).unwrap();
 
-    let note = element(&db, level.id, ElementType::Note, json!({ "text": "Ore goes here" }));
-    db.replace_entry_links(
-        "element",
-        &note.id.to_string(),
-        &[LinkTarget { target_entry_id: ore.id.clone(), snippet: "Ore goes here".into() }],
-    )
-    .unwrap();
-    db.replace_entry_links(
-        "entry",
-        &recipe.id,
-        &[LinkTarget { target_entry_id: ore.id.clone(), snippet: "smelt the ore".into() }],
-    )
-    .unwrap();
-
+    let note = element(
+        &db,
+        level.id,
+        ElementType::Note,
+        json!({ "text": format!(r#"<p><a class="gn-mention" data-entry="{}">Ore</a> goes here</p>"#, ore.id) }),
+    );
+    let mut recipe_with_body = recipe.clone();
+    recipe_with_body.body_html = format!(r#"<p>smelt the <a data-entry="{}">ore</a></p>"#, ore.id);
+    db.upsert_entry(&recipe_with_body).unwrap();
     let links = db.get_backlinks(&ore.id).unwrap();
     assert_eq!(links.len(), 3, "{:?}", links);
     let from_note = links.iter().find(|l| l.source_kind == "element").unwrap();
     assert_eq!(from_note.context.as_deref(), Some("Level 1"));
+    assert_eq!(from_note.board_id.as_deref(), Some(level.id.to_string().as_str()));
+    assert_eq!(from_note.snippet, "Ore goes here");
     let from_entry = links.iter().find(|l| l.source_kind == "entry").unwrap();
     assert_eq!(from_entry.context.as_deref(), Some("Iron Ingot"));
     let from_prop = links.iter().find(|l| l.source_kind == "property").unwrap();
     assert_eq!(from_prop.snippet, "Inputs");
 
-    // Re-indexing a source replaces its links.
-    db.replace_entry_links("element", &note.id.to_string(), &[]).unwrap();
+    // Removing the mention from the note drops its backlink.
+    db.update_element_content(&note.id, &json!({ "text": "<p>no mention</p>" }), None).unwrap();
     assert_eq!(db.get_backlinks(&ore.id).unwrap().len(), 2);
 
     // Archived sources drop out.
