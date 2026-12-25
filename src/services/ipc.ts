@@ -292,7 +292,7 @@ export const syncService = {
   },
   /**
    * Uploads local changes and syncs Wi-Fi peers. The cloud relay has a daily request limit, so it is
-   * only checked for remote changes when due; 'refresh' (app focused) checks at most once a minute
+   * only checked for remote changes when due; 'refresh' (app focused) checks right away
    * and 'force' (the user asked) always checks.
    */
   triggerSync: async (mode: 'auto' | 'refresh' | 'force' = 'auto'): Promise<any> => {

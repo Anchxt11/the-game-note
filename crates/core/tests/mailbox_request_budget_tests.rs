@@ -136,7 +136,7 @@ async fn idle_background_ticks_make_one_request() {
     }
     assert_eq!(fake.take_log(), ["pull"]);
 
-    // Focusing the app again right after a check doesn't repeat it; "Sync now" always does.
+    // Focusing the app right after a check doesn't repeat it; "Sync now" always does.
     device.trigger_sync_with(None, MailboxCheck::Refresh).await.unwrap();
     assert!(fake.take_log().is_empty());
     device.trigger_sync_with(None, MailboxCheck::Force).await.unwrap();
@@ -164,14 +164,13 @@ async fn an_edit_reaches_the_other_device_through_live_events() {
     assert_eq!(log.iter().filter(|r| **r == "push").count(), 1, "{log:?}");
     assert_eq!(log.iter().filter(|r| **r == "pull").count(), 1, "{log:?}");
 
-    // Edits right after an upload are held back, then go out together with a later tick.
+    // Edits right after an upload go out together once the 2-second gap is over, by themselves.
     for title in ["Second", "Third", "Fourth"] {
         add_board(&db_a, title);
-        a.fast_push_pending_changes().await;
+        let a = a.clone();
+        tokio::spawn(async move { a.fast_push_pending_changes().await });
     }
-    tokio::time::sleep(Duration::from_millis(2100)).await;
-    a.trigger_sync(None).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::sleep(Duration::from_millis(2300)).await;
     assert!(titles(&db_b).contains(&"Fourth".to_string()));
     let log = fake.take_log();
     assert_eq!(log.iter().filter(|r| **r == "push").count(), 1, "{log:?}");

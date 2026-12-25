@@ -64,16 +64,19 @@ pub struct SyncStatus {
 }
 
 // Every mailbox request counts towards Cloudflare's free allowance (100,000 a day, shared by all
-// devices on the relay), so the mailbox is only contacted when there is a reason to.
+// devices on the relay). Changes normally arrive through live events within moments; the checks
+// below only catch what those miss. A device left open costs about 360 requests an hour.
 
 /// Safety check for missed changes while the live event stream is connected.
-const MAILBOX_CHECK_LIVE_MS: i64 = 5 * 60 * 1000;
-/// The same check while the live stream is down.
-const MAILBOX_CHECK_OFFLINE_MS: i64 = 60 * 1000;
+const MAILBOX_CHECK_LIVE_MS: i64 = 10 * 1000;
+/// The same check while the live stream is down and checks are the only way to get changes.
+const MAILBOX_CHECK_OFFLINE_MS: i64 = 4 * 1000;
 /// Minimum gap between checks caused by focusing or resuming the app.
-const MAILBOX_CHECK_FOCUS_MS: i64 = 60 * 1000;
+const MAILBOX_CHECK_FOCUS_MS: i64 = 2 * 1000;
 /// Minimum gap between uploads, so that a burst of edits becomes one batch.
 const MAILBOX_PUSH_GAP_MS: i64 = 2 * 1000;
+/// Longest wait after repeated errors, so that sync recovers soon after the network returns.
+const MAILBOX_MAX_RETRY_SECS: u64 = 30;
 /// Minimum gap between acks (they only let the mailbox drop old batches).
 const MAILBOX_ACK_GAP_MS: i64 = 5 * 60 * 1000;
 const MAILBOX_PAGE: u32 = 2000;
@@ -84,7 +87,7 @@ const MAILBOX_PAGE: u32 = 2000;
 pub enum MailboxCheck {
     /// Background tick or local edit: look for remote changes only when the safety check is due.
     IfDue,
-    /// App focused or resumed: look unless that happened within the last minute.
+    /// App focused or resumed: look unless that happened moments ago.
     Refresh,
     /// The user asked: always look, even while backing off.
     Force,
@@ -111,6 +114,11 @@ fn now_ms() -> i64 {
 /// Whether `gap` ms went by since `since`. A clock that was set back counts as elapsed.
 fn elapsed(now: i64, since: i64, gap: i64) -> bool {
     now < since || now - since >= gap
+}
+
+/// 2s, 4s, 8s ... up to `MAILBOX_MAX_RETRY_SECS`.
+fn retry_delay_secs(failures: u32) -> u64 {
+    (1u64 << failures.min(9)).min(MAILBOX_MAX_RETRY_SECS)
 }
 
 /// Cloudflare resets the free daily limits at 00:00 UTC.
@@ -141,6 +149,7 @@ pub struct SyncCoordinator {
     mailbox_lock: Arc<Mutex<()>>,
     mailbox_schedule: Arc<RwLock<MailboxSchedule>>,
     mailbox_live: Arc<AtomicBool>,
+    mailbox_push_queued: Arc<AtomicBool>,
     mailbox_runtime: Arc<RwLock<PeerRuntimeState>>,
     storage: Arc<RwLock<Option<Arc<FileStorage>>>>,
     lan_enabled: Arc<AtomicBool>,
@@ -189,6 +198,7 @@ impl SyncCoordinator {
             mailbox_lock: Arc::new(Mutex::new(())),
             mailbox_schedule: Arc::new(RwLock::new(MailboxSchedule::default())),
             mailbox_live: Arc::new(AtomicBool::new(false)),
+            mailbox_push_queued: Arc::new(AtomicBool::new(false)),
             mailbox_runtime: Arc::new(RwLock::new(PeerRuntimeState::default())),
             storage: Arc::new(RwLock::new(storage)),
             lan_enabled: Arc::new(AtomicBool::new(true)),
@@ -260,7 +270,7 @@ impl SyncCoordinator {
             };
             (
                 sched.pull_missed || elapsed(now, sched.last_pull_at, gap),
-                // Changes held back here go out with the next background tick.
+                // Changes held back here are sent by `push_edits_to_mailbox` once the gap is over.
                 forced || elapsed(now, sched.last_push_at, MAILBOX_PUSH_GAP_MS),
             )
         };
@@ -370,8 +380,7 @@ impl SyncCoordinator {
         sched.retry_at = if sched.daily_limit_reached {
             next_daily_reset_ms(now)
         } else {
-            // 2s, 4s, 8s ... up to 5 minutes
-            now + (1i64 << failures.min(9)).min(300) * 1000
+            now + retry_delay_secs(failures) as i64 * 1000
         };
     }
 
@@ -443,7 +452,7 @@ impl SyncCoordinator {
 
             // A connection that keeps dropping must not turn into constant reconnecting.
             failures = if connected_at.elapsed() >= Duration::from_secs(60) { 0 } else { failures + 1 };
-            let retry_at = Instant::now() + Duration::from_secs((1u64 << failures.min(9)).min(300));
+            let retry_at = Instant::now() + Duration::from_secs(retry_delay_secs(failures));
             while Instant::now() < retry_at {
                 tokio::time::sleep(TICK).await;
                 if self.mailbox_config().await != config {
@@ -1306,9 +1315,24 @@ impl SyncCoordinator {
             return;
         }
         let _ = tokio::join!(
-            self.sync_mailbox_cycle(MailboxCheck::IfDue),
+            self.push_edits_to_mailbox(),
             self.fast_push_to_lan_peers()
         );
+    }
+
+    /// Uploads an edit at once, or as soon as the gap since the last upload is over. Edits made
+    /// during that wait go out in the same batch.
+    async fn push_edits_to_mailbox(&self) {
+        let since_last = now_ms() - self.mailbox_schedule.read().await.last_push_at;
+        if (0..MAILBOX_PUSH_GAP_MS).contains(&since_last) {
+            if self.mailbox_push_queued.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis((MAILBOX_PUSH_GAP_MS - since_last) as u64)).await;
+            // Cleared before uploading, so that an edit made during the upload queues another one.
+            self.mailbox_push_queued.store(false, Ordering::SeqCst);
+        }
+        let _ = self.sync_mailbox_cycle(MailboxCheck::IfDue).await;
     }
 
     async fn fast_push_to_lan_peers(&self) {
