@@ -50,6 +50,7 @@ import { CommandPalette } from './wiki/CommandPalette';
 import { WikiSidebar } from './wiki/WikiSidebar';
 import { ArchiveDialog } from './wiki/ArchiveDialog';
 import { TypesDialog } from './wiki/TypesDialog';
+import { CanvasViewApi } from './utils/canvasView';
 import './wiki/wiki.css';
 import './index.css';
 
@@ -62,6 +63,9 @@ export const App: React.FC = () => {
   const [renamingLinkId, setRenamingLinkId] = useState<string | null>(null);
   const [canvasScale, setCanvasScale] = useState<number>(1.0);
   const [minCanvasScale, setMinCanvasScale] = useState<number>(0.40);
+  const canvasViewRef = useRef<CanvasViewApi | null>(null);
+  /** Board the loaded `elements` belong to; trails currentBoardId while a board loads. */
+  const [loadedBoardId, setLoadedBoardId] = useState<string | null>(null);
   const [isUnsortedDrawerOpen, setIsUnsortedDrawerOpen] = useState(false);
   const [isSyncSettingsOpen, setIsSyncSettingsOpen] = useState(false);
   const [selectedTableCells, setSelectedTableCells] = useState<{ tableId: string; cellIndices: number[] } | null>(null);
@@ -243,11 +247,13 @@ export const App: React.FC = () => {
   const loadElements = useCallback(async (boardId: string) => {
     try {
       const data = await ipcService.getElementsForBoard(boardId);
+      if (currentBoardIdRef.current !== boardId) return; // already on another board
       const { validElements, orphanedLineIds } = pruneOrphanedLines(data);
       if (orphanedLineIds.length > 0) {
         orphanedLineIds.forEach((id) => ipcService.deleteElement(id).catch(console.error));
       }
       setElements(validElements);
+      setLoadedBoardId(boardId);
       setUndoStack([]);
       setRedoStack([]);
     } catch (e) {
@@ -296,6 +302,7 @@ export const App: React.FC = () => {
         }, 500);
         return;
       }
+      setLoadedBoardId(activeBoardId);
       setElements((prev) => {
         const editingId = editingElementIdRef.current;
         const prevById = new Map(prev.map((p) => [p.id, p]));
@@ -959,43 +966,6 @@ export const App: React.FC = () => {
       console.error('Failed to update style:', e);
     }
   };
-
-  const handleScaleToFit = useCallback(() => {
-    const activeEls = elements.filter(
-      (el) => !el.style?.is_unsorted && !el.style?.parent_column_id && el.element_type !== 'line'
-    );
-    if (activeEls.length === 0) {
-      setCanvasScale(1.0);
-      return;
-    }
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    activeEls.forEach((el) => {
-      const w = el.width || (el.element_type === 'nested_board' ? 80 : 340);
-      const h = el.height || (el.element_type === 'nested_board' ? 100 : 60);
-      if (el.x < minX) minX = el.x;
-      if (el.x + w > maxX) maxX = el.x + w;
-      if (el.y < minY) minY = el.y;
-      if (el.y + h > maxY) maxY = el.y + h;
-    });
-
-    const contentW = maxX - minX;
-    const contentH = maxY - minY;
-    const vp = document.querySelector('.canvas-viewport') as HTMLElement | null;
-    const vpW = vp ? vp.clientWidth : window.innerWidth;
-    const vpH = vp ? vp.clientHeight : window.innerHeight;
-
-    const availW = Math.max(100, vpW - 140);
-    const availH = Math.max(100, vpH - 140);
-
-    const fitScaleX = availW / Math.max(contentW, 100);
-    const fitScaleY = availH / Math.max(contentH, 100);
-    const calculatedFit = Math.min(fitScaleX, fitScaleY);
-    const targetScale = calculatedFit < 0.40
-      ? Math.max(0.05, Number(calculatedFit.toFixed(2)))
-      : Math.min(1.0, Math.max(minCanvasScale, Number(calculatedFit.toFixed(2))));
-
-    setCanvasScale(targetScale);
-  }, [elements, minCanvasScale]);
 
   const handleRecolor = async (tintOrColor: CardColorTint | string, targetId?: string) => {
     const el = contextMenu?.element || elements.find(item => item.id === (targetId || selectedElementId)) || null;
@@ -2224,6 +2194,9 @@ export const App: React.FC = () => {
           onSetHoveringTrash={setIsHoveringTrash}
           isHoveringTrash={isHoveringTrash}
           onDragChange={setIsElementBeingDragged}
+          boardId={loadedBoardId}
+          activeBoardId={currentBoardId}
+          viewApiRef={canvasViewRef}
           scale={canvasScale}
           onSetScale={setCanvasScale}
           onMinScaleChange={setMinCanvasScale}
@@ -2278,15 +2251,15 @@ export const App: React.FC = () => {
             <p className="view-popover-sub">Tip: hold ctrl and use mouse wheel to zoom</p>
             
             <div className="zoom-slider-row">
-              <button className="zoom-popover-icon-btn" onClick={() => setCanvasScale(s => Math.max(minCanvasScale, Number((s - 0.15).toFixed(2))))} title="Zoom Out">–</button>
+              <button className="zoom-popover-icon-btn" onClick={() => canvasViewRef.current?.zoomBy(-0.15)} title="Zoom Out">–</button>
               <div className="zoom-slider-track">
                 <div className="zoom-slider-fill" style={{ width: `${Math.min(100, Math.max(0, ((canvasScale - minCanvasScale) / (3.0 - minCanvasScale)) * 100))}%` }} />
               </div>
-              <span className="zoom-percentage-badge" onClick={() => setCanvasScale(1.0)} title="Click to reset to 100%">{Math.round(canvasScale * 100)}%</span>
-              <button className="zoom-popover-icon-btn" onClick={() => setCanvasScale(s => Math.min(3.0, Number((s + 0.15).toFixed(2))))} title="Zoom In">+</button>
+              <span className="zoom-percentage-badge" onClick={() => canvasViewRef.current?.zoomTo(1)} title="Click to reset to 100%">{Math.round(canvasScale * 100)}%</span>
+              <button className="zoom-popover-icon-btn" onClick={() => canvasViewRef.current?.zoomBy(0.15)} title="Zoom In">+</button>
             </div>
 
-            <button className="zoom-scale-to-fit-btn" onClick={handleScaleToFit}>
+            <button className="zoom-scale-to-fit-btn" onClick={() => canvasViewRef.current?.fit()}>
               Scale to fit
             </button>
           </div>
