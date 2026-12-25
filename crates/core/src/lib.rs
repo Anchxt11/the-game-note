@@ -30,7 +30,7 @@ pub use pairing::{
 pub use sync::{
     apply_changes, compress_payload, decompress_payload, get_changes_since, get_db_version,
     get_paged_changes, get_site_id, validate_wire_batch, CrChange, CrValue, EndpointConfig,
-    KeyStore, LimitSettings, MailboxSettings, PeerConfig, PeerSyncStatus, ProtocolError,
+    KeyStore, LimitSettings, MailboxCheck, MailboxSettings, PeerConfig, PeerSyncStatus, ProtocolError,
     ServerSettings, SyncConfig, SyncCoordinator, SyncEnvelope, SyncStatus, WireChange,
     WireChangesetPayload, WireValue, CURRENT_SCHEMA_VERSION, PROTOCOL_VERSION,
 };

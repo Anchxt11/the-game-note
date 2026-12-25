@@ -65,6 +65,31 @@ pub struct MailboxSyncStats {
     pub push_db_version: i64,
 }
 
+/// Recognises Cloudflare's "free daily allowance used up" replies: Durable Objects answer with an
+/// "Exceeded allowed ... free tier" message, Workers with error 1027.
+fn is_daily_limit_error(status: u16, body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    (body.contains("exceeded allowed") && body.contains("free tier"))
+        || (matches!(status, 429 | 503) && body.contains("1027"))
+}
+
+fn to_app_error(e: TransportError) -> AppError {
+    match e {
+        TransportError::DailyLimitReached => AppError::CloudLimitReached,
+        other => AppError::InvalidOperation(other.to_string()),
+    }
+}
+
+/// One page of a mailbox pull.
+struct PulledPage {
+    changes: Vec<CrChange>,
+    /// Highest batch seq in this page (or the requested cursor when the page is empty).
+    max_seq: u64,
+    /// Highest batch seq the mailbox holds. Lower than our cursor means the mailbox was reset.
+    latest_seq: u64,
+    has_more: bool,
+}
+
 /// Zero-knowledge client communicating with the Cloudflare Worker + SQLite Durable Object mailbox.
 /// Payloads are always encrypted end-to-end with XChaCha20-Poly1305 before uploading.
 pub struct MailboxClient {
@@ -110,6 +135,9 @@ impl MailboxClient {
     }
 
     fn map_status_error(&self, status: reqwest::StatusCode, text: &str) -> TransportError {
+        if is_daily_limit_error(status.as_u16(), text) {
+            return TransportError::DailyLimitReached;
+        }
         match status.as_u16() {
             401 => TransportError::Unauthorized(text.to_string()),
             409 => TransportError::SchemaMismatch(text.to_string()),
@@ -218,6 +246,15 @@ impl MailboxClient {
         after_seq: u64,
         limit: u32,
     ) -> std::result::Result<(Vec<CrChange>, u64, bool), TransportError> {
+        let page = self.pull_page(after_seq, limit).await?;
+        Ok((page.changes, page.max_seq, page.has_more))
+    }
+
+    async fn pull_page(
+        &self,
+        after_seq: u64,
+        limit: u32,
+    ) -> std::result::Result<PulledPage, TransportError> {
         let url = format!("{}/mailbox/changes", self.base_url);
         let resp = self
             .client
@@ -294,7 +331,12 @@ impl MailboxClient {
             }
         }
 
-        Ok((all_changes, max_seq, changes_resp.has_more))
+        Ok(PulledPage {
+            changes: all_changes,
+            max_seq,
+            latest_seq: changes_resp.latest_seq,
+            has_more: changes_resp.has_more,
+        })
     }
 
     /// Acknowledges processed sequence number to allow mailbox storage compaction.
@@ -323,128 +365,115 @@ impl MailboxClient {
         Ok(())
     }
 
-    /// Subscribes to live SSE events from the mailbox Durable Object (`/mailbox/events`).
-    /// Emits latest mailbox sequence numbers in real-time (~30-50ms latency).
-    pub fn subscribe(&self) -> Option<BoxStream<'static, u64>> {
-        let (tx, rx) = tokio::sync::mpsc::channel(32);
+    /// Opens the live event stream (`/mailbox/events`) and yields each new batch seq as it is posted.
+    /// The stream ends when the connection drops. It never reconnects by itself, so that the caller
+    /// controls how often a new (billed) request is made.
+    pub async fn connect_events(
+        &self,
+    ) -> std::result::Result<BoxStream<'static, u64>, TransportError> {
         let url = format!("{}/mailbox/events", self.base_url);
-        let token = self.mailbox_token.clone();
+        // No overall timeout: the response body stays open for as long as the app runs.
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_millis(3000))
+            .build()
+            .unwrap_or_default();
 
-        tokio::spawn(async move {
-            let client = reqwest::Client::builder()
-                .connect_timeout(Duration::from_millis(3000))
-                .build()
-                .unwrap_or_default();
+        let request = client.get(&url).bearer_auth(&self.mailbox_token).send();
+        let resp = tokio::time::timeout(Duration::from_secs(15), request)
+            .await
+            .map_err(|_| TransportError::Unreachable("Timed out opening live events".to_string()))?
+            .map_err(|e| self.map_reqwest_error(e))?;
 
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(self.map_status_error(status, &body));
+        }
+
+        let state = (resp.bytes_stream(), Vec::<u8>::new());
+        let stream = futures_util::stream::unfold(state, |(mut bytes, mut buffer)| async move {
             loop {
-                let req = client.get(&url).bearer_auth(&token);
-
-                if let Ok(res) = req.send().await {
-                    if res.status().is_success() {
-                        let mut byte_stream = res.bytes_stream();
-                        let mut buffer = String::new();
-
-                        loop {
-                            let next_chunk = tokio::time::timeout(Duration::from_secs(35), byte_stream.next()).await;
-                            let chunk_res = match next_chunk {
-                                Ok(Some(res)) => res,
-                                Ok(None) => break,
-                                Err(_) => {
-                                    log::debug!("Mailbox SSE idle timeout (no keepalive ping in 35s), reconnecting");
-                                    break;
-                                }
-                            };
-
-                            if let Ok(chunk) = chunk_res {
-                                if let Ok(text) = std::str::from_utf8(&chunk) {
-                                    buffer.push_str(text);
-                                    while let Some(idx) = buffer.find("\n\n") {
-                                        let event_block = buffer[..idx].to_string();
-                                        buffer = buffer[idx + 2..].to_string();
-
-                                        for line in event_block.lines() {
-                                            if line.starts_with(':') {
-                                                continue;
-                                            }
-                                            if let Some(data) = line.strip_prefix("data:") {
-                                                let data = data.trim();
-                                                if let Ok(val) = serde_json::from_str::<serde_json::Value>(data) {
-                                                    if let Some(seq) = val.get("seq").and_then(|v| v.as_u64()) {
-                                                        if tx.send(seq).await.is_err() {
-                                                            return;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                break;
-                            }
-                        }
+                while let Some(end) = buffer.windows(2).position(|w| w == b"\n\n") {
+                    let block: Vec<u8> = buffer.drain(..end + 2).collect();
+                    if let Some(seq) = parse_event_seq(&block) {
+                        return Some((seq, (bytes, buffer)));
                     }
                 }
-
-                tokio::time::sleep(Duration::from_millis(1000)).await;
-                if tx.is_closed() {
-                    return;
+                // The mailbox pings every 15s, so 35s of silence means the connection is dead.
+                match tokio::time::timeout(Duration::from_secs(35), bytes.next()).await {
+                    Ok(Some(Ok(chunk))) => buffer.extend_from_slice(&chunk),
+                    _ => return None,
                 }
             }
         });
 
-        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
-        });
-
-        Some(Box::pin(stream))
+        Ok(Box::pin(stream))
     }
 }
 
+/// Reads `{"seq": N}` from an SSE event block. Comments (keepalive pings) give `None`.
+fn parse_event_seq(block: &[u8]) -> Option<u64> {
+    std::str::from_utf8(block)
+        .ok()?
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .find_map(|data| {
+            serde_json::from_str::<serde_json::Value>(data.trim())
+                .ok()?
+                .get("seq")?
+                .as_u64()
+        })
+}
+
 /// Executes a complete, bidirectional sync cycle against the Cloudflare mailbox.
+///
+/// Every request counts towards Cloudflare's daily allowance: an idle cycle costs exactly one.
+/// Acks only let the mailbox drop old batches, so they are left to the caller (`MailboxClient::ack`).
 pub async fn sync_with_mailbox(
     db: &Database,
     client: &MailboxClient,
     batch_limit: u32,
 ) -> Result<MailboxSyncStats> {
+    let mut stats = pull_from_mailbox(db, client, batch_limit).await?;
+    let pushed = push_to_mailbox(db, client, batch_limit).await?;
+    stats.rows_pushed = pushed.rows_pushed;
+    stats.push_db_version = pushed.push_db_version;
+    stats.pull_seq = pushed.pull_seq;
+    Ok(stats)
+}
+
+/// Fetches and applies everything newer than the pull cursor. Costs one request per page.
+pub async fn pull_from_mailbox(
+    db: &Database,
+    client: &MailboxClient,
+    batch_limit: u32,
+) -> Result<MailboxSyncStats> {
     let limit = if batch_limit == 0 { 100 } else { batch_limit };
-
-    // 1. Health check
-    let _health = client
-        .health()
-        .await
-        .map_err(|e| AppError::InvalidOperation(e.to_string()))?;
-
-    let local_site_id = db.get_site_id()?;
-    let local_site_id_hex = hex::encode(&local_site_id);
-
-    // Register mailbox peer
-    {
-        let conn = db.conn();
-        cursors::upsert_peer(&conn, "mailbox", Some("Cloud Mailbox"))?;
-    }
-
+    let local_site_id_hex = hex::encode(db.get_site_id()?);
     let mut stats = MailboxSyncStats::default();
 
-    // 2. PULL Phase: Fetch from mailbox and apply locally
     let mut pull_seq = {
         let conn = db.conn();
-        let cur = cursors::get_cursor(&conn, "mailbox", CursorDirection::Pull)? as u64;
-        if cur > _health.latest_seq {
-            log::warn!("Mailbox latest_seq ({}) is lower than local cursor ({}). Resetting cursors to re-sync.", _health.latest_seq, cur);
-            let _ = cursors::set_cursor(&conn, "mailbox", CursorDirection::Pull, 0);
-            let _ = cursors::set_cursor(&conn, "mailbox", CursorDirection::Push, 0);
-            0
-        } else {
-            cur
-        }
+        cursors::upsert_peer(&conn, "mailbox", Some("Cloud Mailbox"))?;
+        cursors::get_cursor(&conn, "mailbox", CursorDirection::Pull)? as u64
     };
 
     loop {
-        let (changes, latest_seq, has_more) = client
-            .pull(pull_seq, limit)
-            .await
-            .map_err(|e| AppError::InvalidOperation(e.to_string()))?;
+        let page = client.pull_page(pull_seq, limit).await.map_err(to_app_error)?;
+
+        if page.latest_seq < pull_seq {
+            log::warn!("Mailbox latest_seq ({}) is lower than local cursor ({}). Resetting cursors to re-sync.", page.latest_seq, pull_seq);
+            let conn = db.conn();
+            cursors::set_cursor(&conn, "mailbox", CursorDirection::Pull, 0)?;
+            cursors::set_cursor(&conn, "mailbox", CursorDirection::Push, 0)?;
+            pull_seq = 0;
+            if page.latest_seq == 0 {
+                break;
+            }
+            continue;
+        }
+
+        let PulledPage { changes, max_seq: latest_seq, has_more, .. } = page;
 
         if !changes.is_empty() {
             let mut conn = db.conn();
@@ -476,12 +505,20 @@ pub async fn sync_with_mailbox(
     }
     stats.pull_seq = pull_seq;
 
-    // Best-effort ack
-    if pull_seq > 0 {
-        let _ = client.ack(pull_seq).await;
-    }
+    Ok(stats)
+}
 
-    // 3. PUSH Phase: Query local changes since mailbox push cursor and upload
+/// Uploads this device's own changes made since the push cursor. Sends nothing when there are none.
+pub async fn push_to_mailbox(
+    db: &Database,
+    client: &MailboxClient,
+    batch_limit: u32,
+) -> Result<MailboxSyncStats> {
+    let limit = if batch_limit == 0 { 100 } else { batch_limit };
+    let local_site_id = db.get_site_id()?;
+    let local_site_id_hex = hex::encode(&local_site_id);
+    let mut stats = MailboxSyncStats::default();
+
     let mut push_db_version = {
         let conn = db.conn();
         cursors::get_cursor(&conn, "mailbox", CursorDirection::Push)?
@@ -518,12 +555,20 @@ pub async fn sync_with_mailbox(
                 schema_version: CURRENT_SCHEMA_VERSION,
             };
 
-            let _seq = client
+            let seq = client
                 .push(&batch)
                 .await
-                .map_err(|e| AppError::InvalidOperation(e.to_string()))?;
+                .map_err(to_app_error)?;
 
             stats.rows_pushed += batch_len;
+
+            // Our own batch directly follows what we already pulled, so there is nothing to
+            // fetch: step over it instead of spending a request on downloading it again.
+            let conn = db.conn();
+            let pulled = cursors::get_cursor(&conn, "mailbox", CursorDirection::Pull)?;
+            if seq as i64 == pulled + 1 {
+                cursors::set_cursor(&conn, "mailbox", CursorDirection::Pull, seq as i64)?;
+            }
         }
 
         {
@@ -537,6 +582,10 @@ pub async fn sync_with_mailbox(
         }
     }
     stats.push_db_version = push_db_version;
+    stats.pull_seq = {
+        let conn = db.conn();
+        cursors::get_cursor(&conn, "mailbox", CursorDirection::Pull)? as u64
+    };
 
     Ok(stats)
 }
@@ -545,6 +594,21 @@ pub async fn sync_with_mailbox(
 mod tests {
     use super::*;
     use crate::sync::CrValue;
+
+    #[test]
+    fn recognises_the_free_daily_limit() {
+        let durable_object = r#"{"error":"Exceeded allowed volume of requests in Durable Objects free tier"}"#;
+        assert!(is_daily_limit_error(500, durable_object));
+        assert!(is_daily_limit_error(429, "error code: 1027"));
+        assert!(!is_daily_limit_error(500, "Internal Server Error"));
+        assert!(!is_daily_limit_error(429, "slow down"));
+    }
+
+    #[test]
+    fn reads_seq_from_live_events_only() {
+        assert_eq!(parse_event_seq(b"data: {\"seq\": 42}\n\n"), Some(42));
+        assert_eq!(parse_event_seq(b": ping\n\n"), None);
+    }
 
     #[tokio::test]
     async fn test_mailbox_live_roundtrip() {

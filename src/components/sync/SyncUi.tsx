@@ -70,11 +70,24 @@ export const formatLastSynced = (timestamp: number | null | undefined): string =
   return `${Math.floor(elapsedHours / 24)}d ago`;
 };
 
+/** What to tell the user about a sync problem, or null when there is none. */
+export const getSyncNotice = (status: SyncStatus | null): { tone: 'warn' | 'error'; text: string } | null => {
+  if (status?.cloud_limit_reset_at) {
+    const time = new Date(status.cloud_limit_reset_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return {
+      tone: 'warn',
+      text: `Cloudflare's free daily limit is used up. Cloud sync resumes at ${time}. Your changes are saved on this device, and Wi-Fi sync still works.`,
+    };
+  }
+  return status?.last_error ? { tone: 'error', text: status.last_error } : null;
+};
+
 export type SyncTone = 'ok' | 'syncing' | 'warn' | 'error' | 'idle';
 
 /** One place that turns backend status into the label/tone shown everywhere. */
 export const getSyncSummary = (status: SyncStatus | null, isSyncing: boolean): { tone: SyncTone; label: string } => {
   if (isSyncing || status?.state === 'syncing') return { tone: 'syncing', label: 'Syncing…' };
+  if (status?.cloud_limit_reset_at) return { tone: 'warn', label: 'Cloud limit reached' };
   if (status?.last_error) return { tone: 'error', label: 'Needs attention' };
   if (status?.active_transport === 'mailbox') return { tone: 'ok', label: 'Synced via cloud' };
 

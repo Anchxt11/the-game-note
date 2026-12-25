@@ -376,11 +376,12 @@ export const App: React.FC = () => {
     };
   }, [refreshCurrentBoardElements]);
 
-  // Phase 5: Continuous background auto-sync (every 2s) + reload on app open/focus/resume
+  // Phase 5: Sync + reload on app open/focus/resume. The Rust side runs the background sync and
+  // emits 'sync-applied' when something arrives, so no timer is needed here.
   useEffect(() => {
     const triggerSyncCycle = async () => {
       try {
-        const results = await syncService.triggerSync();
+        const results = await syncService.triggerSync('refresh');
         let changesCount = 0;
         if (Array.isArray(results)) {
           for (const item of results) {
@@ -422,13 +423,9 @@ export const App: React.FC = () => {
     window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
 
-    // 3. Periodic continuous sync timer: syncs every 2 seconds
-    const intervalTimer = setInterval(triggerSyncCycle, 2000);
-
     return () => {
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
-      clearInterval(intervalTimer);
     };
   }, [refreshCurrentBoardElements]);
 

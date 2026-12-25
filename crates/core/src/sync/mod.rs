@@ -8,6 +8,7 @@ pub use config::{
     KeyStore, LimitSettings, MailboxSettings, ServerSettings, SyncConfig,
 };
 pub use coordinator::{
+    MailboxCheck,
     EndpointConfig, PeerConfig, PeerSyncStatus, SyncCoordinator, SyncStatus,
 };
 pub use protocol::{
