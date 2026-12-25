@@ -1,0 +1,102 @@
+/* ---- Cards ---- */
+.gn-stroke-card { position: relative; width: 100%; height: 100%; }
+.gn-stroke-card svg { display: block; width: 100%; height: 100%; overflow: hidden; }
+.gn-stroke-card path,
+.gn-stroke-surface path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.gn-stroke-card .gn-stroke-grab { stroke: transparent; }
+.gn-sketch-hint {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: #8d8e96; font-size: 13px; pointer-events: none;
+}
+
+.milanote-card.sketch-card-wrapper .card-body,
+.milanote-card.drawing-card-wrapper .card-body { padding: 0; }
+.milanote-card.sketch-card-wrapper.sketch-card-wrapper { background-color: #1e1e20; }
+
+/* No border at all, even selected: it would shrink the strokes. (Doubled class: outranks index.css.) */
+.milanote-card.drawing-card-wrapper.drawing-card-wrapper {
+  background: transparent;
+  border: none !important;
+  box-shadow: none !important;
+}
+.milanote-card.drawing-card-wrapper.selected,
+.milanote-card.drawing-card-wrapper.dragging { outline: 1.5px solid #ffffff; }
+.milanote-card.drawing-card-wrapper:not(.selected) .card-diagonal-grip-se { display: none; }
+
+/* Only the strokes of a drawing take clicks, so cards it is drawn around stay usable. The
+   space between strokes is caught by .drawing-hit-area, which lies under every card. */
+.milanote-card.drawing-card-wrapper:not(.column-inner-card) { pointer-events: none; }
+.milanote-card.drawing-card-wrapper .gn-stroke-grab { pointer-events: stroke; }
+.drawing-hit-area { position: absolute; top: 0; left: 0; z-index: 1; cursor: grab; }
+
+/* ---- Editor ---- */
+.gn-stroke-editor {
+  position: fixed; inset: 0; z-index: 1000002;
+  background: rgba(8, 8, 9, 0.62);
+  user-select: none; -webkit-user-select: none;
+  animation: gn-stroke-fade 0.14s ease-out;
+}
+.gn-stroke-editor.is-sketchpad { background: rgba(8, 8, 9, 0.86); }
+@keyframes gn-stroke-fade { from { opacity: 0; } }
+
+.gn-stroke-surface { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.gn-stroke-surface.tool-select { cursor: default; }
+.gn-stroke-surface.tool-select.is-over-stroke { cursor: move; }
+.gn-stroke-surface.tool-eraser {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Ccircle cx='9' cy='9' r='7' fill='none' stroke='black' stroke-width='3'/%3E%3Ccircle cx='9' cy='9' r='7' fill='none' stroke='white' stroke-width='1.5'/%3E%3C/svg%3E") 9 9, cell;
+}
+.gn-stroke-surface.is-panning { cursor: grab; }
+.gn-stroke-surface .gn-stroke-outline { stroke: #4c7dff; }
+.gn-stroke-surface .gn-sketch-page { fill: #1e1e20; stroke: #3b3b40; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.gn-stroke-surface .gn-stroke-marquee {
+  fill: rgba(255, 255, 255, 0.1); stroke: rgba(255, 255, 255, 0.65); stroke-width: 1px; vector-effect: non-scaling-stroke;
+}
+
+.gn-stroke-toolbar {
+  position: absolute; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+  display: flex; align-items: center; gap: 2px; padding: 6px;
+  background: #29292b; border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.gn-stroke-toolbar > button {
+  display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex: none;
+  background: transparent; border: 2px solid transparent; border-radius: 7px; color: #f0f0f2; cursor: pointer;
+}
+.gn-stroke-toolbar > button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+.gn-stroke-toolbar > button.active { border-color: #f0f0f2; }
+.gn-stroke-toolbar > button:disabled { opacity: 0.3; cursor: default; }
+.gn-stroke-toolbar > i { width: 1px; height: 20px; margin: 0 6px; background: rgba(255, 255, 255, 0.14); flex: none; }
+.gn-stroke-toolbar > .gn-stroke-text-btn {
+  width: auto; height: 32px; padding: 0 13px; margin-left: 4px; border: 1px solid #515156;
+  color: #d4d4d9; font-family: inherit; font-size: 13px; font-weight: 600;
+}
+.gn-stroke-toolbar > .gn-stroke-text-btn.primary { background: #f9521e; border-color: transparent; color: #fff; }
+.gn-stroke-toolbar > .gn-stroke-text-btn.primary:hover:not(:disabled) { background: #ff6533; }
+.gn-stroke-toolbar > .gn-stroke-text-btn.primary:disabled { background: #3a3a3d; opacity: 0.7; }
+.gn-stroke-swatch { width: 18px; height: 18px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25); }
+.gn-stroke-squiggle path { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+
+.gn-stroke-popover {
+  position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+  padding: 10px; background: #29292b; border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.gn-stroke-popover button { border: 2px solid transparent; cursor: pointer; padding: 0; }
+.gn-stroke-colors { display: grid; grid-template-columns: repeat(6, 26px); gap: 7px; }
+.gn-stroke-colors button { width: 26px; height: 26px; border-radius: 6px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); }
+.gn-stroke-colors button.active { border-color: #fff; }
+.gn-stroke-custom {
+  grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between;
+  color: #b8b8be; font-size: 12px; cursor: pointer;
+}
+.gn-stroke-custom input { width: 44px; height: 24px; padding: 0; border: none; background: transparent; cursor: pointer; }
+.gn-stroke-widths { display: flex; gap: 4px; }
+.gn-stroke-widths button { width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; background: transparent; border-radius: 7px; }
+.gn-stroke-widths button:hover { background: rgba(255, 255, 255, 0.08); }
+.gn-stroke-widths button.active { border-color: #f0f0f2; }
+.gn-stroke-widths span { border-radius: 50%; background: #f0f0f2; }
+
+@media (max-width: 480px) {
+  .gn-stroke-toolbar { gap: 0; padding: 4px; }
+  .gn-stroke-toolbar > button { width: 32px; height: 38px; }
+  .gn-stroke-toolbar > i { margin: 0 2px; }
+  .gn-stroke-toolbar > .gn-stroke-text-btn { padding: 0 9px; margin-left: 3px; }
+}

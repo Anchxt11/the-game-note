@@ -51,8 +51,17 @@ import { WikiSidebar } from './wiki/WikiSidebar';
 import { ArchiveDialog } from './wiki/ArchiveDialog';
 import { TypesDialog } from './wiki/TypesDialog';
 import { CanvasViewApi } from './utils/canvasView';
+import { Sketchpad } from './draw/StrokeEditor';
+import { SKETCH_CARD, SKETCH_PAGE, Stroke, boxOf, decodeStrokes, drawingBox, encodeStrokes, isStrokeCard, mergeStrokes } from './draw/strokes';
 import './wiki/wiki.css';
 import './index.css';
+
+/** Sketchpad for one sketch card. Keeps the strokes it opened with, to merge against on save. */
+const OpenSketch: React.FC<{ element: Element; onSave: (base: Stroke[], strokes: Stroke[]) => void; onClose: () => void }> = ({ element, onSave, onClose }) => {
+  const [base] = useState(() => decodeStrokes(element.content?.strokes));
+  const [page] = useState(() => boxOf(element));
+  return <Sketchpad strokes={base} page={page} unit={1.5} onSave={(strokes) => onSave(base, strokes)} onClose={onClose} />;
+};
 
 export const App: React.FC = () => {
   const [elements, setElements] = useState<Element[]>([]);
@@ -60,6 +69,8 @@ export const App: React.FC = () => {
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingElementId, setEditingElementId] = useState<string | null>(null);
+  /** The open stroke editor: the Draw overlay (`element` null for a new drawing) or a sketchpad. */
+  const [strokeSession, setStrokeSession] = useState<{ kind: 'drawing' | 'sketch'; element: Element | null } | null>(null);
   const [renamingLinkId, setRenamingLinkId] = useState<string | null>(null);
   const [canvasScale, setCanvasScale] = useState<number>(1.0);
   const [minCanvasScale, setMinCanvasScale] = useState<number>(0.40);
@@ -1092,8 +1103,108 @@ export const App: React.FC = () => {
     }
   };
 
+  /** Picking Draw opens the overlay right away; every other tool waits to be placed. */
+  const handleSelectTool = (tool: ToolType) => {
+    if (tool !== 'draw') {
+      setActiveTool(tool);
+      return;
+    }
+    setActiveTool('select');
+    setSelectedElementId(null);
+    setSelectedIds([]);
+    setEditingElementId(null);
+    setStrokeSession({ kind: 'drawing', element: null });
+  };
+
+  /** Double-clicking a card edits it in place, or opens the editor for drawings and sketches. */
+  const handleSetEditingElement = (id: string | null) => {
+    const el = id ? elements.find((x) => x.id === id) : undefined;
+    if (el && isStrokeCard(el.element_type)) {
+      setEditingElementId(null);
+      setStrokeSession({ kind: el.element_type as 'drawing' | 'sketch', element: el });
+      return;
+    }
+    setEditingElementId(id);
+  };
+
+  /** Saves the open stroke editor. One write per save, so a drawing costs one sync. */
+  const handleSaveStrokes = async (base: Stroke[], edited: Stroke[]) => {
+    if (!strokeSession) return;
+    const { kind, element } = strokeSession;
+    setStrokeSession(null);
+    const current = element && elements.find((x) => x.id === element.id);
+    const strokes = current ? mergeStrokes(base, edited, decodeStrokes(current.content?.strokes)) : edited;
+
+    if (kind === 'drawing' && strokes.length === 0) {
+      if (current) handleDelete([current.id]); // everything was erased
+      return;
+    }
+
+    if (!current) {
+      // A new drawing, or one deleted on another device while it was open here.
+      const isSketch = kind === 'sketch';
+      const box = isSketch ? null : drawingBox(strokes);
+      const oldBox = element ? boxOf(element) : null;
+      const k = element && oldBox ? element.width / oldBox.w : 1;
+      recordHistory(elements);
+      const newEl = await ipcService.createElement({
+        board_id: element?.board_id ?? currentBoardId,
+        element_type: kind,
+        x: box ? (element && oldBox ? element.x + (box.x - oldBox.x) * k : box.x) : element!.x,
+        y: box ? (element && oldBox ? element.y + (box.y - oldBox.y) * k : box.y) : element!.y,
+        width: box ? box.w * k : element!.width,
+        height: box ? box.h * k : element!.height,
+        z_index: elements.length + 10,
+        content: box ? { box: [box.x, box.y, box.w, box.h], strokes: encodeStrokes(strokes) } : { ...element!.content, strokes: encodeStrokes(strokes) },
+        style: { color_tint: 'charcoal', parent_column_id: null },
+      });
+      setElements((prev) => [...prev, newEl]);
+      setSelectedElementId(newEl.id);
+      setSelectedIds([newEl.id]);
+      queueDebouncedSync(true);
+      return;
+    }
+
+    let next: Element = { ...current, content: { ...current.content, strokes: encodeStrokes(strokes) } };
+    if (kind === 'drawing') {
+      const oldBox = boxOf(current);
+      const box = drawingBox(strokes);
+      next.content.box = [box.x, box.y, box.w, box.h];
+      if (current.style?.parent_column_id || current.style?.is_unsorted) {
+        next.height = Math.round((current.width * box.h) / box.w);
+      } else {
+        // Grow or shrink the card around the strokes, which stay where they were drawn.
+        const k = current.width / oldBox.w;
+        next = {
+          ...next,
+          x: current.x + (box.x - oldBox.x) * k,
+          y: current.y + (box.y - oldBox.y) * k,
+          width: box.w * k,
+          height: box.h * k,
+        };
+      }
+    }
+    recordHistory(elements);
+    setElements((prev) => prev.map((el) => (el.id === next.id ? next : el)));
+    try {
+      if (kind === 'drawing') {
+        const { id, x, y, width, height, z_index } = next;
+        await ipcService.batchUpdateElementPositions([{ id, x, y, width, height, z_index }]);
+      }
+      await ipcService.updateElementContent(next.id, next.content);
+      queueDebouncedSync(true);
+    } catch (e) {
+      console.error('Failed to save drawing:', e);
+    }
+  };
+
   const handleDropTool = async (tool: ToolType, x: number, y: number, targetColumnId?: string, isUnsorted: boolean = false, targetBoardId?: string) => {
     if (tool === 'line' && isUnsorted) return;
+    if (tool === 'draw') {
+      // Dragged out of the toolbar: same as clicking it.
+      handleSelectTool('draw');
+      return;
+    }
     if (tool === 'entry') {
       // Pick a type first; the card is placed once the entry exists (handleCreateEntryCard).
       let boardId = currentBoardId;
@@ -1220,6 +1331,10 @@ export const App: React.FC = () => {
       };
       defaultWidth = 420;
       defaultHeight = 180;
+    } else if (tool === 'sketch') {
+      initialContent = { page: [SKETCH_PAGE.w, SKETCH_PAGE.h], strokes: [] };
+      defaultWidth = SKETCH_CARD.width;
+      defaultHeight = SKETCH_CARD.height;
     } else if (tool === 'comment') {
       elementType = 'comment';
       initialContent = { messages: [], is_pinned: false, pin_target_id: null, rel_x: 0, rel_y: 0 };
@@ -2115,7 +2230,7 @@ export const App: React.FC = () => {
         ) : !isPresentationMode ? (
           <Toolbar
             activeTool={activeTool}
-            onSelectTool={setActiveTool}
+            onSelectTool={handleSelectTool}
             isDraggingElement={isElementBeingDragged}
             isHoveringTrash={isHoveringTrash}
             onTrashDrop={() => handleDelete()}
@@ -2166,7 +2281,10 @@ export const App: React.FC = () => {
             }
             setSelectedTableCells(null);
           }}
-          onSetEditingElement={setEditingElementId}
+          onSetEditingElement={handleSetEditingElement}
+          drawing={strokeSession?.kind === 'drawing' ? strokeSession : null}
+          onSaveDrawing={handleSaveStrokes}
+          onCloseDrawing={() => setStrokeSession(null)}
           onUpdateElementPositions={handleUpdateElementPositions}
           onContentChange={handleContentChange}
           onStyleChange={handleStyleChange}
@@ -2182,7 +2300,7 @@ export const App: React.FC = () => {
           onMoveElementToBoard={handleMoveElementToBoard}
           onHoverBoard={setDragHoverBoardId}
           activeTool={activeTool}
-          onSelectTool={setActiveTool}
+          onSelectTool={handleSelectTool}
           onDropTool={handleDropTool}
           onCreateTaskListFromItem={handleCreateTaskListFromItem}
           onCreateQuickLine={handleCreateQuickLine}
@@ -2306,6 +2424,10 @@ export const App: React.FC = () => {
         />
       )}
 
+      {strokeSession?.kind === 'sketch' && strokeSession.element && (
+        <OpenSketch key={strokeSession.element.id} element={strokeSession.element} onSave={handleSaveStrokes} onClose={() => setStrokeSession(null)} />
+      )}
+
       {/* Ctrl+K: search and commands */}
       {wiki.paletteOpen && (
         <CommandPalette
@@ -2390,7 +2512,7 @@ export const App: React.FC = () => {
         onRedo={handleRedo}
         onOpenSearch={() => wiki.setPaletteOpen(true)}
         activeTool={activeTool}
-        onSelectTool={setActiveTool}
+        onSelectTool={handleSelectTool}
         onDropToolAtScreen={handleDropToolAtScreen}
         isUnsortedOpen={isUnsortedDrawerOpen}
         onMoveElementToCanvas={handleMoveUnsortedElementToCanvasCenter}

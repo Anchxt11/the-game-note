@@ -32,6 +32,10 @@ pub enum ElementType {
     Collection,
     Record,
     Entry,
+    /// Strokes drawn straight onto the canvas.
+    Drawing,
+    /// A sketchpad: strokes on a fixed-size page.
+    Sketch,
 }
 
 impl ElementType {
@@ -53,6 +57,8 @@ impl ElementType {
             Self::Collection => "collection",
             Self::Record => "record",
             Self::Entry => "entry",
+            Self::Drawing => "drawing",
+            Self::Sketch => "sketch",
         }
     }
 
@@ -74,6 +80,8 @@ impl ElementType {
             "collection" => Some(Self::Collection),
             "record" => Some(Self::Record),
             "entry" => Some(Self::Entry),
+            "drawing" => Some(Self::Drawing),
+            "sketch" => Some(Self::Sketch),
             _ => None,
         }
     }
