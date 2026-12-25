@@ -394,6 +394,12 @@ impl Database {
     /// Makes sure a game's wiki exists: installs the default packs the first time.
     /// Returns the game's schema.
     pub fn ensure_game_wiki(&self, game_board_id: &str) -> Result<WikiSchema> {
+        Ok(self.ensure_game_wiki_reporting(game_board_id)?.0)
+    }
+
+    /// Like `ensure_game_wiki`, and also says whether it installed anything, so callers
+    /// only announce a change (and start a sync) when the database really changed.
+    pub fn ensure_game_wiki_reporting(&self, game_board_id: &str) -> Result<(WikiSchema, bool)> {
         let has_any: bool = {
             let conn = self.conn.lock().unwrap();
             conn.query_row(
@@ -410,7 +416,7 @@ impl Database {
                 self.install_type_pack(game_board_id, p.id)?;
             }
         }
-        self.get_wiki_schema(game_board_id)
+        Ok((self.get_wiki_schema(game_board_id)?, !has_any))
     }
 
     pub fn get_wiki_schema(&self, game_board_id: &str) -> Result<WikiSchema> {

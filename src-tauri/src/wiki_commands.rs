@@ -32,8 +32,13 @@ pub async fn ensure_game_wiki(
     sync_state: State<'_, AppSyncState>,
     game_board_id: String,
 ) -> Result<WikiSchema, String> {
-    let schema = state.ensure_game_wiki(&game_board_id).map_err(err)?;
-    sync_state.notify_db_changed();
+    // Called on every wiki reload (including after each sync), so only announce a
+    // change when default packs were actually installed; otherwise every sync would
+    // trigger another sync.
+    let (schema, installed) = state.ensure_game_wiki_reporting(&game_board_id).map_err(err)?;
+    if installed {
+        sync_state.notify_db_changed();
+    }
     Ok(schema)
 }
 
