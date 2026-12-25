@@ -124,7 +124,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       <button
         ref={pillRef}
         type="button"
-        className={`sync-status-pill ${isOpen ? 'open' : ''}`}
+        className={`sync-status-pill ${compact ? '' : 'fixed-width'} ${isOpen ? 'open' : ''}`}
         onClick={() => setIsOpen((v) => !v)}
         title={`Sync: ${summary.label}`}
         aria-haspopup="dialog"
