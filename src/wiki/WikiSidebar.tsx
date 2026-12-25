@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   X, Plus, Search, Settings2, Archive, Pin, PinOff, FolderPlus, Folder, FolderOpen, ChevronDown, ChevronRight,
   Pencil, Trash2, CheckSquare, Square,
@@ -44,6 +44,26 @@ export const WikiSidebar: React.FC<Props> = ({ onDropEntry }) => {
   const [newMenu, setNewMenu] = useState(false);
   const press = useRef<{ id: string; label: string; x: number; y: number; started: boolean } | null>(null);
   const asideRef = useRef<HTMLElement>(null);
+
+  // Dock right next to the tool bar, whatever height the board header has.
+  useLayoutEffect(() => {
+    const aside = asideRef.current;
+    if (!aside || !wiki.sidebarOpen) return;
+    const place = () => {
+      const bar = document.querySelector('.milanote-toolbar') as HTMLElement | null;
+      if (!bar || window.innerWidth <= 720) { aside.style.top = ''; aside.style.left = ''; return; }
+      const r = bar.getBoundingClientRect();
+      aside.style.top = `${r.top}px`;
+      aside.style.left = `${r.right}px`;
+    };
+    place();
+    const bar = document.querySelector('.milanote-toolbar');
+    const ro = new ResizeObserver(place);
+    if (bar) ro.observe(bar);
+    ro.observe(document.body);
+    window.addEventListener('resize', place);
+    return () => { ro.disconnect(); window.removeEventListener('resize', place); };
+  });
 
   useEffect(() => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* ignore */ } }, [prefs]);
 
