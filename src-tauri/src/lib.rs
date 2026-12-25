@@ -5,7 +5,7 @@ use std::sync::Arc;
 use milanote_core::crypto::SyncKeys;
 use milanote_core::seed::seed_demo_data;
 use milanote_core::sync::config::{KeyStore, SyncConfig};
-use milanote_core::sync::coordinator::SyncCoordinator;
+use milanote_core::sync::coordinator::{MailboxCheck, SyncCoordinator};
 use milanote_core::{Database, FileStorage};
 use sync_state::AppSyncState;
 use tauri::{Emitter, Manager};
@@ -252,45 +252,27 @@ pub fn run() {
                 }
             });
 
-            // Real-time SSE push listener for Cloudflare Mailbox:
-            // Listens for instant notifications pushed from Cloudflare Durable Object (~30-50ms latency)
-            let coord_mailbox_sse = coordinator.clone();
-            let app_mailbox_sse = app.handle().clone();
-            let db_mailbox_sse = db_arc.clone();
+            // Live events from the Cloudflare Mailbox: changes are fetched when it announces them,
+            // so an idle app doesn't have to keep asking.
+            let coord_mailbox = coordinator.clone();
+            let app_mailbox = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                use milanote_core::transport::MailboxClient;
-                use milanote_core::StreamExt;
-                loop {
-                    let m_url = coord_mailbox_sse.get_mailbox_url().await;
-                    let keys = coord_mailbox_sse.get_sync_keys().await;
-
-                    if let (Some(url), Some(keys)) = (m_url, keys) {
-                        if !url.is_empty() {
-                            let local_site_id = hex::encode(db_mailbox_sse.get_site_id().unwrap_or_default());
-                            let client = MailboxClient::new(url, local_site_id, keys);
-                            if let Some(mut stream) = client.subscribe() {
-                                log::info!("Subscribed to real-time Cloudflare Mailbox SSE events");
-                                while let Some(seq) = stream.next().await {
-                                    log::info!("Live Mailbox event received: seq {}", seq);
-                                    if let Ok(stats) = coord_mailbox_sse.sync_mailbox_cycle().await {
-                                        if stats.rows_pulled > 0 {
-                                            let _ = app_mailbox_sse.emit("sync-applied", ());
-                                        }
-                                        if let Ok(status) = coord_mailbox_sse.get_status().await {
-                                            let _ = app_mailbox_sse.emit("sync-status-changed", &status);
-                                        }
-                                    }
-                                }
-                                log::warn!("Mailbox SSE stream ended, will retry in 2s...");
+                let coord_status = coord_mailbox.clone();
+                coord_mailbox
+                    .run_mailbox_listener(move || {
+                        let coord = coord_status.clone();
+                        let app = app_mailbox.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Ok(status) = coord.get_status().await {
+                                let _ = app.emit("sync-status-changed", &status);
                             }
-                        }
-                    }
-
-                    tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-                }
+                        });
+                    })
+                    .await;
             });
 
-            // Continuous background sync fallback loop (every 2 seconds) for auto-updates across devices
+            // Background tick (every 2 seconds) for Wi-Fi peers. It only contacts the cloud mailbox when
+            // there are local changes to upload or the occasional safety check is due.
             let coord_periodic = coordinator.clone();
             let app_periodic = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -335,7 +317,7 @@ pub fn run() {
                         let app_data_dir = sync_state.app_data_dir.clone();
                         tauri::async_runtime::spawn(async move {
                             coordinator.resume().await;
-                            if let Ok(results) = coordinator.trigger_sync(None).await {
+                            if let Ok(results) = coordinator.trigger_sync_with(None, MailboxCheck::Refresh).await {
                                 let updated_peers = coordinator.get_peers().await;
                                 let mut config = SyncConfig::load_or_default(&app_data_dir);
                                 if config.peers != updated_peers {

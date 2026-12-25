@@ -19,6 +19,9 @@ pub enum AppError {
 
     #[error("Invalid operation: {0}")]
     InvalidOperation(String),
+
+    #[error("The free daily Cloudflare limit is used up. Changes stay on this device and upload after the reset.")]
+    CloudLimitReached,
 }
 
 pub type Result<T> = std::result::Result<T, AppError>;

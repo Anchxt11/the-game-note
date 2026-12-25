@@ -24,7 +24,7 @@ import {
 import { syncService, ipcService, SyncConfig, PeerConfig, SyncStatus, BackupInfo } from '../services/ipc';
 import { PairingDialog } from './PairingDialog';
 import { isPhoneScreen } from '../utils/platform';
-import { SyncPortal, SyncSwitch, useEscapeKey, formatLastSynced } from './sync/SyncUi';
+import { SyncPortal, SyncSwitch, useEscapeKey, formatLastSynced, getSyncNotice } from './sync/SyncUi';
 
 interface SyncSettingsModalProps {
   isOpen: boolean;
@@ -196,7 +196,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
   const handleManualSync = async () => {
     setIsSyncing(true);
     try {
-      await syncService.triggerSync();
+      await syncService.triggerSync('force');
       onSyncApplied?.();
       const s = await syncService.getStatus();
       setStatus(s);
@@ -280,9 +280,12 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
   const isCloudRelayConnected = mailboxStatus?.success || status?.active_transport === 'mailbox';
   const pending = status?.pending_local_changes || 0;
 
+  const notice = getSyncNotice(status);
   const heroTone = isSyncing ? 'syncing' : status?.last_error ? 'error' : isCloudRelayConnected || remotePeers.some((p) => p.active_transport) ? 'ok' : '';
   const heroTitle = isSyncing
     ? 'Syncing changes…'
+    : status?.cloud_limit_reset_at
+    ? 'Cloud limit reached'
     : status?.last_error
     ? 'Sync needs attention'
     : isCloudRelayConnected
@@ -356,10 +359,10 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
                   </button>
                 </div>
 
-                {status?.last_error && (
-                  <div className="gn-sync-notice error">
+                {notice && (
+                  <div className={`gn-sync-notice ${notice.tone}`}>
                     <AlertTriangle size={14} />
-                    <span>{status.last_error}</span>
+                    <span>{notice.text}</span>
                   </div>
                 )}
 
