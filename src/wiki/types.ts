@@ -168,3 +168,17 @@ export interface ArchivedItem {
 export interface EntryCardContent {
   entry_id: string;
 }
+
+/** A full-text search result (see crates/core/src/search.rs). */
+export interface SearchHit {
+  kind: 'board' | 'element' | 'entry';
+  id: string;
+  board_id: string | null;
+  game_board_id: string | null;
+  /** Element type for cards, entry type id for entries. */
+  subtype: string | null;
+  title: string;
+  /** Matched words are wrapped in \u0002 … \u0003. */
+  snippet: string;
+  score: number;
+}

@@ -1,6 +1,6 @@
 use chrono::Utc;
 use milanote_core::db::Database;
-use milanote_core::models::{Board, Element, ElementType, Entry, LinkTarget};
+use milanote_core::models::{Board, Element, ElementType, Entry};
 use milanote_core::wiki::code_name_for;
 use serde_json::json;
 use uuid::Uuid;
@@ -406,4 +406,40 @@ fn wiki_syncs_and_merges_per_property() {
     db1.archive_element(&note.id).unwrap();
     sync_all(&db1, &db2, v1, v2);
     assert!(db2.get_board_elements(&level.id).unwrap().is_empty());
+}
+
+#[test]
+fn full_text_search_finds_boards_cards_and_entries() {
+    let db = Database::open_in_memory().unwrap();
+    let (_, game, level, _) = game_tree(&db);
+    let note = element(&db, level.id, ElementType::Note, json!({ "text": "<p>The Smélter needs <b>coal</b> to run</p>" }));
+    let mut e = entry(&game.id.to_string(), None, "Iron Plate");
+    e.aliases = vec!["Plates".into()];
+    e.body_html = "<p>Made in the foundry from ingots</p>".into();
+    db.upsert_entry(&e).unwrap();
+
+    // Accents are ignored and words match as prefixes.
+    let hits = db.search_all("smelt", 20).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].kind, "element");
+    assert_eq!(hits[0].id, note.id.to_string());
+    assert_eq!(hits[0].board_id.as_deref(), Some(level.id.to_string().as_str()));
+    assert!(hits[0].snippet.contains('\u{2}'));
+
+    // Entry names (title and aliases) and bodies are indexed; the real title comes back.
+    let hits = db.search_all("plates", 20).unwrap();
+    assert_eq!(hits[0].kind, "entry");
+    assert_eq!(hits[0].title, "Iron Plate");
+    assert!(db.search_all("foundry ingot", 20).unwrap().iter().any(|h| h.id == e.id));
+
+    // Boards by title.
+    assert!(db.search_all("factory", 20).unwrap().iter().any(|h| h.kind == "board" && h.id == game.id.to_string()));
+
+    // Changes are picked up on the next search; archived things drop out.
+    db.update_element_content(&note.id, &json!({ "text": "Now it burns wood" }), None).unwrap();
+    assert!(db.search_all("coal", 20).unwrap().is_empty());
+    assert_eq!(db.search_all("wood", 20).unwrap().len(), 1);
+    db.archive_entry(&e.id).unwrap();
+    assert!(db.search_all("plates", 20).unwrap().is_empty());
+    assert!(db.search_all("", 20).unwrap().is_empty());
 }

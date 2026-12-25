@@ -4,6 +4,7 @@ import { useWiki } from './WikiContext';
 import { wikiApi } from './api';
 import { PropertyEditor, TextInput } from './PropertyEditor';
 import { WikiIcon } from './wikiUtils';
+import { EntryHistory } from './EntryHistory';
 import type { Backlink, EntryWithValues } from './types';
 
 /** How long after the last edit a version-history snapshot is taken. */
@@ -14,6 +15,8 @@ export const EntryPanel: React.FC = () => {
   const wiki = useWiki();
   const id = wiki.openEntryId;
   const data = id ? wiki.entries.get(id) : undefined;
+  const [tab, setTab] = useState<'page' | 'history'>('page');
+  useEffect(() => { setTab('page'); }, [id]);
 
   useEffect(() => {
     if (id && !data) wiki.ensureEntry(id);
@@ -44,6 +47,17 @@ export const EntryPanel: React.FC = () => {
       snapshot();
     };
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The first time an entry is opened, keep how it looks as a starting version, so the
+  // first edits can be compared and undone from History.
+  const baselineFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!data || baselineFor.current === data.entry.id) return;
+    baselineFor.current = data.entry.id;
+    const snap = data;
+    wikiApi.listRevisions('entry', snap.entry.id)
+      .then((revs) => { if (revs.length === 0) return wikiApi.addRevision('entry', snap.entry.id, snap); })
+      .catch(console.warn);
+  }, [data]);
   useEffect(() => {
     if (!data) return;
     if (timer.current) clearTimeout(timer.current);
@@ -113,6 +127,14 @@ export const EntryPanel: React.FC = () => {
         </div>
       </div>
 
+      <div className="gn-tabs gn-entry-tabs">
+        <button className={tab === 'page' ? 'on' : ''} onClick={() => setTab('page')}>Page</button>
+        <button className={tab === 'history' ? 'on' : ''} onClick={() => { snapshot(); setTab('history'); }}>History</button>
+      </div>
+
+      {tab === 'history' ? (
+        <div className="gn-entry-panel-body"><EntryHistory data={data} /></div>
+      ) : (
       <div className="gn-entry-panel-body">
         <input
           className="gn-entry-title-input"
@@ -150,6 +172,7 @@ export const EntryPanel: React.FC = () => {
           Created {new Date(entry.created_at).toLocaleString()} · Edited {new Date(entry.updated_at).toLocaleString()}
         </div>
       </div>
+      )}
     </aside>
   );
 };

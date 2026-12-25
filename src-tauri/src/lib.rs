@@ -420,6 +420,7 @@ pub fn run() {
             wiki_commands::list_entries,
             wiki_commands::replace_entry_links,
             wiki_commands::get_backlinks,
+            wiki_commands::search_all,
             wiki_commands::add_revision,
             wiki_commands::list_revisions,
             wiki_commands::restore_entry_revision,

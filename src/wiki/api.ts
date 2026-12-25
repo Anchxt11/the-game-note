@@ -10,6 +10,7 @@ import type {
   EntryWithValues,
   LinkTarget,
   Revision,
+  SearchHit,
   TypePackInfo,
   WikiFolder,
   WikiSchema,
@@ -47,6 +48,8 @@ export const wikiApi = {
 
   replaceEntryLinks: (sourceKind: 'element' | 'entry', sourceId: string, links: LinkTarget[]) =>
     invoke<void>('replace_entry_links', { sourceKind, sourceId, links }),
+  /** Full-text search over boards, cards and entries (every word as a prefix, accents ignored). */
+  searchAll: (query: string, limit = 60) => invoke<SearchHit[]>('search_all', { query, limit }),
   getBacklinks: (entryId: string) => invoke<Backlink[]>('get_backlinks', { entryId }),
 
   addRevision: (ownerKind: 'entry' | 'element', ownerId: string, snapshot: unknown, device?: string | null) =>

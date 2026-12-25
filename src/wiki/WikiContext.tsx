@@ -57,6 +57,19 @@ export interface WikiApi {
   setUnlinkedMentions: (on: boolean) => void;
   /** Goes to a card on a board (from the backlinks list). */
   openElement: (boardId: string, elementId: string) => void;
+  /** Puts a whole entry into the cache (after restoring a version). */
+  replaceEntry: (e: EntryWithValues) => void;
+  /** Creates an entry in the open game (no card) and opens it. */
+  createAndOpen: (typeId: string | null, title?: string, extra?: Partial<Entry>) => Promise<EntryWithValues | undefined>;
+
+  sidebarOpen: boolean;
+  setSidebarOpen: (open: boolean) => void;
+  archiveOpen: boolean;
+  setArchiveOpen: (open: boolean) => void;
+  paletteOpen: boolean;
+  setPaletteOpen: (open: boolean | ((cur: boolean) => boolean)) => void;
+  /** Tells the app that restoring or deleting from the Archive changed boards or cards. */
+  notifyArchiveChanged: () => void;
 }
 
 const noop = () => {};
@@ -87,6 +100,15 @@ const WikiContext = createContext<WikiApi>({
   unlinkedMentions: false,
   setUnlinkedMentions: noop,
   openElement: noop,
+  replaceEntry: noop,
+  createAndOpen: async () => undefined,
+  sidebarOpen: false,
+  setSidebarOpen: noop,
+  archiveOpen: false,
+  setArchiveOpen: noop,
+  paletteOpen: false,
+  setPaletteOpen: noop,
+  notifyArchiveChanged: noop,
 });
 
 export const useWiki = () => useContext(WikiContext);
@@ -99,7 +121,7 @@ const ENTRY_SAVE_DELAY = 400;
  */
 export const WikiProvider = WikiContext.Provider;
 
-export const useWikiData = (currentBoardId: string, opts: { onEntryArchived?: (entryId: string) => void; onOpenElement?: (boardId: string, elementId: string) => void } = {}): WikiApi => {
+export const useWikiData = (currentBoardId: string, opts: { onEntryArchived?: (entryId: string) => void; onOpenElement?: (boardId: string, elementId: string) => void; onArchiveChanged?: () => void } = {}): WikiApi => {
   const optsRef = useRef(opts);
   optsRef.current = opts;
   const [gameBoardId, setGameBoardId] = useState<string | null>(null);
@@ -322,6 +344,40 @@ export const useWikiData = (currentBoardId: string, opts: { onEntryArchived?: (e
     optsRef.current.onOpenElement?.(boardId, elementId);
   }, []);
 
+  const replaceEntry = useCallback((e: EntryWithValues) => {
+    const t = saveTimers.current.get(e.entry.id);
+    if (t) { clearTimeout(t); saveTimers.current.delete(e.entry.id); }
+    setEntries((prev) => {
+      const next = new Map(prev).set(e.entry.id, e);
+      entriesRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const createAndOpen = useCallback(async (typeId: string | null, title?: string, extra?: Partial<Entry>) => {
+    const game = gameRef.current;
+    if (!game) return undefined;
+    const typeName = typeId ? allTypes.get(typeId)?.name : undefined;
+    const created = await createEntry({ gameBoardId: game, typeId, templateId: null, title: title?.trim() || (typeName ? `New ${typeName}` : 'New entry') });
+    if (extra && Object.keys(extra).length) updateEntry(created.entry.id, extra);
+    setOpenEntryId(created.entry.id);
+    return created;
+  }, [allTypes, createEntry, updateEntry]);
+
+  const [sidebarOpen, setSidebarOpenState] = useState(() => {
+    try { return localStorage.getItem('gn_wiki_sidebar') === '1'; } catch { return false; }
+  });
+  const setSidebarOpen = useCallback((open: boolean) => {
+    setSidebarOpenState(open);
+    try { localStorage.setItem('gn_wiki_sidebar', open ? '1' : '0'); } catch { /* ignore */ }
+  }, []);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const notifyArchiveChanged = useCallback(() => {
+    reload();
+    optsRef.current.onArchiveChanged?.();
+  }, [reload]);
+
   const setTypesDialogOpen = useCallback((open: boolean, focusTypeId: string | null = null) => {
     setTypesDialogFocus(focusTypeId);
     setTypesDialogOpenState(open);
@@ -354,6 +410,15 @@ export const useWikiData = (currentBoardId: string, opts: { onEntryArchived?: (e
     unlinkedMentions,
     setUnlinkedMentions,
     openElement,
+    replaceEntry,
+    createAndOpen,
+    sidebarOpen,
+    setSidebarOpen,
+    archiveOpen,
+    setArchiveOpen,
+    paletteOpen,
+    setPaletteOpen,
+    notifyArchiveChanged,
   };
 
   return value;

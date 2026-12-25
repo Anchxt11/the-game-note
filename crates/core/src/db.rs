@@ -512,6 +512,7 @@ impl Database {
 
         // Wiki entries (types, fields, templates, entries, values, folders, links, revisions).
         crate::wiki::init_wiki_schema(&conn)?;
+        crate::search::init_search_schema(&conn)?;
 
         crate::sync::cursors::init_cursor_tables(&conn)?;
 

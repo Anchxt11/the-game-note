@@ -1268,7 +1268,7 @@ fn mention_strings(content: &str) -> String {
 }
 
 /// Plain text of an HTML fragment: block tags become spaces, common entities are decoded.
-fn strip_html(s: &str) -> String {
+pub(crate) fn strip_html(s: &str) -> String {
     const BLOCK: [&str; 12] = ["p", "div", "li", "br", "h1", "h2", "h3", "h4", "ul", "ol", "tr", "td"];
     let mut out = String::with_capacity(s.len());
     let mut tag: Option<String> = None;

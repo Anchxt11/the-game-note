@@ -142,6 +142,11 @@ pub async fn replace_entry_links(
 }
 
 #[tauri::command]
+pub async fn search_all(state: State<'_, Database>, query: String, limit: Option<usize>) -> Result<Vec<milanote_core::search::SearchHit>, String> {
+    state.search_all(&query, limit.unwrap_or(60)).map_err(err)
+}
+
+#[tauri::command]
 pub async fn get_backlinks(state: State<'_, Database>, entry_id: String) -> Result<Vec<Backlink>, String> {
     state.get_backlinks(&entry_id).map_err(err)
 }

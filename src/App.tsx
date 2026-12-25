@@ -14,7 +14,6 @@ import { TableActionSidebar } from './components/TableActionSidebar';
 import { CellActionSidebar } from './components/CellActionSidebar';
 import { Canvas } from './components/Canvas';
 import { ContextMenu } from './components/ContextMenu';
-import { SearchModal } from './components/SearchModal';
 import { MobileBottomBar } from './components/MobileBottomBar';
 import { SyncStatusIndicator } from './components/SyncStatusIndicator';
 import { SyncSettingsModal } from './components/SyncSettingsModal';
@@ -25,7 +24,7 @@ import { getBoardThemeForTitle } from './utils/boardIconUtils';
 import { getConnectedLinesToDelete, pruneOrphanedLines } from './utils/lineUtils';
 import { listen } from '@tauri-apps/api/event';
 import { 
-  Search as SearchIcon, 
+  Search as SearchIcon, BookOpen as WikiBookIcon, 
   Undo2, 
   Redo2, 
   Smartphone, 
@@ -47,6 +46,9 @@ import { WikiProvider, useWikiData, type PendingEntryCreate } from './wiki/WikiC
 import { EntryPanel } from './wiki/EntryPanel';
 import { NewEntryDialog } from './wiki/NewEntryDialog';
 import { MentionLayer } from './wiki/MentionLayer';
+import { CommandPalette } from './wiki/CommandPalette';
+import { WikiSidebar } from './wiki/WikiSidebar';
+import { ArchiveDialog } from './wiki/ArchiveDialog';
 import { TypesDialog } from './wiki/TypesDialog';
 import './wiki/wiki.css';
 import './index.css';
@@ -61,7 +63,6 @@ export const App: React.FC = () => {
   const [canvasScale, setCanvasScale] = useState<number>(1.0);
   const [minCanvasScale, setMinCanvasScale] = useState<number>(0.40);
   const [isUnsortedDrawerOpen, setIsUnsortedDrawerOpen] = useState(false);
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isSyncSettingsOpen, setIsSyncSettingsOpen] = useState(false);
   const [selectedTableCells, setSelectedTableCells] = useState<{ tableId: string; cellIndices: number[] } | null>(null);
   const pendingUnsortedBoardsRef = useRef<Set<string>>(new Set());
@@ -107,7 +108,11 @@ export const App: React.FC = () => {
     onEntryArchived: (entryId) => setElements((prev) => prev.filter((el) => !(el.element_type === 'entry' && el.content?.entry_id === entryId))),
     // "Mentioned in" on an entry page: go to the note that mentions it.
     onOpenElement: (boardId, elementId) => openElementRef.current(boardId, elementId),
+    // Restoring from the Archive can bring back cards on the open board.
+    onArchiveChanged: () => { refreshCurrentBoardElementsRef.current(); },
   });
+  /** Entry being dragged out of the wiki sidebar; handleDropTool places its card. */
+  const droppingEntryRef = useRef<string | null>(null);
   const openElementRef = useRef<(boardId: string, elementId: string) => void>(() => {});
   const wikiRef = useRef(wiki);
   wikiRef.current = wiki;
@@ -637,7 +642,12 @@ export const App: React.FC = () => {
 
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
-        setIsSearchOpen((prev) => !prev);
+        wikiRef.current.setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'L' || e.key === 'l')) {
+        e.preventDefault();
+        wikiRef.current.setSidebarOpen(!wikiRef.current.sidebarOpen);
         return;
       }
 
@@ -1124,7 +1134,10 @@ export const App: React.FC = () => {
         const bEl = elements.find(e => (e.id === targetBoardId || e.content?.target_board_id === targetBoardId) && e.element_type === 'nested_board');
         boardId = bEl?.content?.target_board_id || targetBoardId;
       }
-      wiki.setPendingCreate({ x, y, boardId, targetColumnId, isUnsorted });
+      const dropped = droppingEntryRef.current;
+      droppingEntryRef.current = null;
+      if (dropped) handleCreateEntryCard(dropped, { x, y, boardId, targetColumnId, isUnsorted });
+      else wiki.setPendingCreate({ x, y, boardId, targetColumnId, isUnsorted });
       setActiveTool('select');
       return;
     }
@@ -1841,7 +1854,8 @@ export const App: React.FC = () => {
               <button className="topbar-icon-btn" title="Mobile & Apps"><Smartphone size={17} /></button>
               <button className="topbar-icon-btn" title="Help & Guides"><HelpCircle size={17} /></button>
               <button className="topbar-icon-btn" title="Notifications"><Bell size={17} /></button>
-              <button className="topbar-icon-btn" title="Search (Ctrl+K)" onClick={() => setIsSearchOpen(true)}><SearchIcon size={17} /></button>
+              <button className={`topbar-icon-btn ${wiki.sidebarOpen ? 'active' : ''}`} title="Wiki (Ctrl+Shift+L)" onClick={() => wiki.setSidebarOpen(!wiki.sidebarOpen)}><WikiBookIcon size={17} /></button>
+              <button className="topbar-icon-btn" title="Search and commands (Ctrl+K)" onClick={() => wiki.setPaletteOpen(true)}><SearchIcon size={17} /></button>
               <button className="topbar-icon-btn mobile-unsorted-toggle-btn" title="Unsorted items" onClick={() => setIsUnsortedDrawerOpen((prev) => !prev)}><Folder size={17} /></button>
               <SyncStatusIndicator onOpenSettings={() => setIsSyncSettingsOpen(true)} />
               <button className="topbar-icon-btn" title="Settings & Profile" onClick={() => setIsSyncSettingsOpen(true)}><Settings size={17} /></button>
@@ -2322,20 +2336,14 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Global Search Modal (Task 3.7) */}
-      <SearchModal
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
-        onSelectResult={(boardId, elementId) => {
-          handleSwitchBoard(boardId, undefined, false);
-          if (elementId) {
-            setTimeout(() => {
-              setSelectedElementId(elementId);
-              setSelectedIds([elementId]);
-            }, 80);
-          }
-        }}
-      />
+      {/* Ctrl+K: search and commands */}
+      {wiki.paletteOpen && (
+        <CommandPalette
+          onOpenBoard={(boardId) => handleSwitchBoard(boardId, undefined, boardId === CANONICAL_ROOT_BOARD_ID)}
+          onOpenElement={(boardId, elementId) => openElementRef.current(boardId, elementId)}
+          onGoHome={() => handleSwitchBoard(CANONICAL_ROOT_BOARD_ID, 'Home', true)}
+        />
+      )}
 
       {/* NATIVE MILANOTE MOBILE BOARD TOP BAR (IMAGE 2) */}
       {boardHistory.length > 1 && (
@@ -2410,7 +2418,7 @@ export const App: React.FC = () => {
         canRedo={redoStack.length > 0}
         onUndo={handleUndo}
         onRedo={handleRedo}
-        onOpenSearch={() => setIsSearchOpen(true)}
+        onOpenSearch={() => wiki.setPaletteOpen(true)}
         activeTool={activeTool}
         onSelectTool={setActiveTool}
         onDropToolAtScreen={handleDropToolAtScreen}
@@ -2505,8 +2513,15 @@ export const App: React.FC = () => {
         onClose={() => setIsSyncSettingsOpen(false)}
         onSyncApplied={refreshCurrentBoardElements}
       />
+      <WikiSidebar
+        onDropEntry={(entryId, clientX, clientY) => {
+          droppingEntryRef.current = entryId;
+          handleDropToolAtScreen('entry' as ToolType, clientX, clientY);
+        }}
+      />
       <EntryPanel />
       <MentionLayer />
+      {wiki.archiveOpen && <ArchiveDialog />}
       {wiki.pendingCreate && (
         <NewEntryDialog
           onCancel={() => wiki.setPendingCreate(null)}
