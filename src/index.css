@@ -606,6 +606,11 @@ body, html, #root {
   text-rendering: geometricPrecision !important;
 }
 
+/* Cards are moved with pointer events. The browser's own picture drag would cancel that. */
+.canvas-plane img {
+  -webkit-user-drag: none;
+}
+
 /* FLOATING TOP RIGHT "0 UNSORTED" PILL BUTTON */
 .unsorted-pill-btn {
   position: absolute;
@@ -2078,11 +2083,6 @@ body, html, #root {
 .milanote-card.image-card-wrapper.selected .image-photo-wrap img {
   outline: none;
   box-shadow: none;
-}
-
-.milanote-card.image-card-wrapper.dragging .image-photo-wrap img {
-  opacity: 1;
-  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.8) !important;
 }
 
 .column-image-card {

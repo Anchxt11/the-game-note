@@ -1,4 +1,5 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'react';
+import { flushSync } from 'react-dom';
 import { UnsortedDrawer } from './UnsortedDrawer';
 import { invoke } from '@tauri-apps/api/core';
 import { CommentCard } from './CommentCard';
@@ -51,7 +52,8 @@ import {
   RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
-import { useImageAttachment, imageCache } from '../services/imageCache';
+import { imageCache } from '../services/imageCache';
+import { useImagePreview } from '../services/imagePreview';
 import { BoardIconRenderer, getBoardThemeForTitle } from '../utils/boardIconUtils';
 
 const isLightColor = (hex?: string): boolean => {
@@ -526,8 +528,26 @@ const ImageCaptionEditorComponent: React.FC<ImageCaptionEditorComponentProps> = 
   );
 };
 
+/**
+ * A part of the canvas that can redraw by itself. Lines and the selection box follow the
+ * pointer on every frame; redrawing the whole board for that made dragging stutter.
+ */
+const LiveLayer: React.FC<{ listeners: Set<() => void>; children: () => React.ReactNode }> = ({ listeners, children }) => {
+  const [, setTick] = useState(0);
+  useLayoutEffect(() => {
+    const redraw = () => setTick((t) => t + 1);
+    listeners.add(redraw);
+    return () => {
+      listeners.delete(redraw);
+    };
+  }, [listeners]);
+  return <>{children()}</>;
+};
+
 interface ImageCardProps {
   el: Element;
+  /** Width on screen in device pixels, which decides how detailed the shown copy is. */
+  displayWidth: number;
   inColumn: boolean;
   isSelected: boolean;
   isEditing: boolean;
@@ -541,6 +561,7 @@ interface ImageCardProps {
 
 const ImageCard: React.FC<ImageCardProps> = ({
   el,
+  displayWidth,
   inColumn,
   isSelected,
   isEditing,
@@ -551,8 +572,8 @@ const ImageCard: React.FC<ImageCardProps> = ({
   onContentChange,
   dragRef,
 }) => {
-  const { url: imgUrl, loading: isSyncing, error: isError } = useImageAttachment(el.content?.file_id, el.content?.url);
-  const hasImage = Boolean(imgUrl && imgUrl.trim().length > 0 && !imgUrl.includes('unsplash.com/photo-1618005182384-a83a8bd57fbe'));
+  const { url: imgUrl, width: fullWidth, height: fullHeight, loading: isSyncing, error: isError, preparing } = useImagePreview(el.content?.file_id, el.content?.url, displayWidth);
+  const hasImage = preparing || Boolean(imgUrl && imgUrl.trim().length > 0 && !imgUrl.includes('unsplash.com/photo-1618005182384-a83a8bd57fbe'));
   const hasFileId = Boolean(el.content?.file_id);
 
   return (
@@ -665,24 +686,31 @@ const ImageCard: React.FC<ImageCardProps> = ({
         </div>
       ) : (
         <div className="image-photo-wrap" style={(!inColumn && Boolean(el.content?.show_caption) && ((dragRef.current?.isResize && dragRef.current?.elementId === el.id && dragRef.current?.liveHeight) ? dragRef.current.liveHeight : el.height)) ? { height: `${(dragRef.current?.isResize && dragRef.current?.elementId === el.id && dragRef.current?.liveHeight) ? dragRef.current.liveHeight : el.height}px`, borderRadius: 0, position: 'relative' } : { borderRadius: 0, position: 'relative' }}>
-          <img
+          {preparing ? (
+            // Holds the picture's place for the moment it takes to make the copy.
+            <div style={{ width: '100%', aspectRatio: `${el.width || 340} / ${el.height || 220}` }} />
+          ) : <img
             src={imgUrl}
             alt="Art"
+            draggable={false}
             style={{ borderRadius: 0 }}
             onLoad={(e) => {
               const img = e.currentTarget;
               if (!inColumn && img.naturalWidth && img.naturalHeight) {
-                const naturalAspect = img.naturalWidth / img.naturalHeight;
+                // The shown copy's size is rounded, so go by the original's when it's known.
+                const naturalAspect = fullWidth && fullHeight ? fullWidth / fullHeight : img.naturalWidth / img.naturalHeight;
                 const currentWidth = el.width || 340;
                 const currentHeight = el.height || 220;
                 const currentAspect = currentWidth / currentHeight;
                 if (Math.abs(naturalAspect - currentAspect) > 0.02) {
                   const optimalHeight = Math.max(40, Math.round(currentWidth / naturalAspect));
-                  onUpdateElementPositions([{ id: el.id, x: el.x, y: el.y, width: currentWidth, height: optimalHeight, z_index: el.z_index || 10 }]);
+                  if (optimalHeight !== currentHeight) {
+                    onUpdateElementPositions([{ id: el.id, x: el.x, y: el.y, width: currentWidth, height: optimalHeight, z_index: el.z_index || 10 }]);
+                  }
                 }
               }
             }}
-          />
+          />}
           {isSelected && (
             <button
               type="button"
@@ -1542,6 +1570,12 @@ export const Canvas: React.FC<CanvasProps> = ({
   }, []);
 
   const [dragTick, setDragTick] = useState(0);
+  const lineLayersRef = useRef(new Set<() => void>());
+  const selectionLayerRef = useRef(new Set<() => void>());
+  /** Redraws only the lines, in the same frame as the card they are attached to. */
+  const redrawLines = useCallback(() => {
+    flushSync(() => lineLayersRef.current.forEach((redraw) => redraw()));
+  }, []);
   const [hoveredLineTarget, setHoveredLineTarget] = useState<{ elementId: string; box: { x: number; y: number; width: number; height: number }; isBoard?: boolean } | null>(null);
   const hoveredElementIdRef = useRef<string | null>(null);
   const lineSnapModeRef = useRef<'center' | 'advanced'>('center');
@@ -2998,9 +3032,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       });
 
       checkDragTargets(drag.clientX, drag.clientY, drag.elementId, drag.dragGroup);
-      if (lineElements.length > 0) {
-        setDragTick((t) => (t + 1) % 1000000);
-      }
+      if (lineElements.length > 0) redrawLines();
 
       if (dragRef.current) {
         dragRafRef.current = requestAnimationFrame(tick);
@@ -3010,7 +3042,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     };
 
     dragRafRef.current = requestAnimationFrame(tick);
-  }, [canvasToScreen, screenToCanvas, checkDragTargets, scale, lineElements]);
+  }, [canvasToScreen, screenToCanvas, checkDragTargets, scale, lineElements, redrawLines]);
 
   const handleMouseMove = useCallback((e: MouseEvent | PointerEvent) => {
     const ptr = e as PointerEvent;
@@ -3345,7 +3377,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       const pos = screenToCanvas(e.clientX, e.clientY);
       const updatedBox = { ...selectionRef.current, currentX: pos.x, currentY: pos.y };
       selectionRef.current = updatedBox;
-      setSelectionBox(updatedBox);
+      selectionLayerRef.current.forEach((redraw) => redraw());
 
       const minX = Math.min(updatedBox.startX, updatedBox.currentX);
       const maxX = Math.max(updatedBox.startX, updatedBox.currentX);
@@ -3627,7 +3659,8 @@ export const Canvas: React.FC<CanvasProps> = ({
             elDiv.style.minHeight = '0px';
           }
         }
-        setDragTick((t) => (t + 1) % 1000000);
+        if (item.elementType === 'image') redrawLines();
+        else setDragTick((t) => (t + 1) % 1000000);
       } else {
         const now = performance.now();
         if (dragRef.current.lastMoveTime) {
@@ -3652,7 +3685,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         startDragRafLoop();
       }
     }
-  }, [isPanning, scale, screenToCanvas, canvasToScreen, elements, onMultiSelect, onSetHoveringTrash, columns, activeDragId, setLineDragPreview, computeLineEndpoint, onContentChange, headerResize, onMoveElementToBoard, onOpenBoard, isHoveringUnsorted, onOpenUnsortedDrawer, startDragRafLoop, clampPan, onDragChange]);
+  }, [isPanning, scale, screenToCanvas, canvasToScreen, elements, onMultiSelect, onSetHoveringTrash, columns, activeDragId, setLineDragPreview, computeLineEndpoint, onContentChange, headerResize, onMoveElementToBoard, onOpenBoard, isHoveringUnsorted, onOpenUnsortedDrawer, startDragRafLoop, redrawLines, clampPan, onDragChange]);
 
   const handleMouseUp = useCallback((e: MouseEvent | PointerEvent) => {
     const ptr = e as PointerEvent;
@@ -3810,7 +3843,8 @@ export const Canvas: React.FC<CanvasProps> = ({
       }
       if (unsortedPillEl) {
         const pRect = unsortedPillEl.getBoundingClientRect();
-        if (e.clientX >= pRect.left && e.clientX <= pRect.right && e.clientY >= pRect.top && e.clientY <= pRect.bottom) {
+        // Hidden on desktop, where its empty box at 0,0 would match a cancelled drag.
+        if (pRect.width > 0 && e.clientX >= pRect.left && e.clientX <= pRect.right && e.clientY >= pRect.top && e.clientY <= pRect.bottom) {
           overUnsortedDrawer = true;
         }
       }
@@ -4818,7 +4852,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       return <StrokeCard el={el} inColumn={inColumn} />;
     }
     if (el.element_type === 'entry') {
-      return <EntryCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
+      return <EntryCard el={el} displayWidth={(el.width || 340) * scale * (window.devicePixelRatio || 1)} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
     }
 
     if (el.element_type === 'nested_board') {
@@ -5048,6 +5082,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       return (
         <ImageCard
           el={el}
+          displayWidth={(el.width || 340) * scale * (window.devicePixelRatio || 1)}
           inColumn={inColumn}
           isSelected={isSelected}
           isEditing={isEditing}
@@ -6097,12 +6132,16 @@ export const Canvas: React.FC<CanvasProps> = ({
     );
   };
 
-  const selectionRect = selectionBox && (Math.abs(selectionBox.currentX - selectionBox.startX) > 2 || Math.abs(selectionBox.currentY - selectionBox.startY) > 2) ? {
-    left: Math.min(selectionBox.startX, selectionBox.currentX),
-    top: Math.min(selectionBox.startY, selectionBox.currentY),
-    width: Math.abs(selectionBox.currentX - selectionBox.startX),
-    height: Math.abs(selectionBox.currentY - selectionBox.startY)
-  } : null;
+  const getSelectionRect = () => {
+    // The ref is ahead of the state while the box is being dragged.
+    const box = selectionBox && (selectionRef.current || selectionBox);
+    return box && (Math.abs(box.currentX - box.startX) > 2 || Math.abs(box.currentY - box.startY) > 2) ? {
+      left: Math.min(box.startX, box.currentX),
+      top: Math.min(box.startY, box.currentY),
+      width: Math.abs(box.currentX - box.startX),
+      height: Math.abs(box.currentY - box.startY)
+    } : null;
+  };
 
   const gridStyle = getGridStyle(pan.x, pan.y, scale, minScaleRef.current);
 
@@ -6141,19 +6180,15 @@ export const Canvas: React.FC<CanvasProps> = ({
           transform: `translate(${Math.round(pan.x)}px, ${Math.round(pan.y)}px) scale(${scale})`,
         }}
       >
-        {selectionRect && (
-          <div
-            className="rubber-band-selection"
-            style={{
-              left: selectionRect.left,
-              top: selectionRect.top,
-              width: selectionRect.width,
-              height: selectionRect.height,
-            }}
-          />
-        )}
+        <LiveLayer listeners={selectionLayerRef.current}>
+          {() => {
+            const rect = getSelectionRect();
+            return rect && <div className="rubber-band-selection" style={rect} />;
+          }}
+        </LiveLayer>
 
         {/* INTERACTIVE LINES LAYER (BASE SVG UNDER CARDS FOR UNSELECTED LINES) */}
+        <LiveLayer listeners={lineLayersRef.current}>{() => (
         <svg
           className="milanote-lines-layer"
           shapeRendering="geometricPrecision"
@@ -6240,12 +6275,14 @@ export const Canvas: React.FC<CanvasProps> = ({
             );
           })}
         </svg>
+        )}</LiveLayer>
 
         {columns.map((column) => renderStandardCard(column, false))}
 
         {rootElements.map((el) => renderStandardCard(el, false))}
 
         {/* INTERACTIVE OVERLAY FOR SELECTED LINES, HANDLES, AND SNAP MARKERS ABOVE CARDS */}
+        <LiveLayer listeners={lineLayersRef.current}>{() => (
         <svg
           className="milanote-lines-interactive-overlay"
           shapeRendering="geometricPrecision"
@@ -6485,9 +6522,10 @@ export const Canvas: React.FC<CanvasProps> = ({
             </g>
           )}
         </svg>
+        )}</LiveLayer>
 
         {/* LINE LABEL PILLS IN HTML LAYER OVER SVG */}
-        {lineElements.map((el) => {
+        <LiveLayer listeners={lineLayersRef.current}>{() => lineElements.map((el) => {
           const content = (lineDragPreview?.lineId === el.id ? lineDragPreview.content : el.content) || {};
           const showLabel = Boolean(content.show_label || (content.label && content.label.trim().length > 0));
           if (!showLabel) return null;
@@ -6558,7 +6596,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               )}
             </div>
           );
-        })}
+        })}</LiveLayer>
       </div>
 
       {/* FLOATING INLINE COMMENT BUBBLE */}
