@@ -25,3 +25,6 @@ tauri-plugin-opener = "2.7.1"
 
 [build-dependencies]
 tauri-build = { version = "2.0.0", features = [] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2.0"

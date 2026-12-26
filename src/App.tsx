@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Element, ElementPositionUpdate, ToolType, CardColorTint, TableSubTarget } from './types';
 import { Toolbar } from './components/Toolbar';
 import { TextEditSubSidebar } from './components/TextEditSubSidebar';
@@ -271,6 +271,10 @@ export const App: React.FC = () => {
       console.error('Failed to load elements:', e);
     }
   }, []);
+
+  // Kept the same while the elements are, so the canvas doesn't re-measure every card on each click.
+  const canvasElements = useMemo(() => elements.filter((el) => !el.style?.is_unsorted), [elements]);
+  const unsortedElements = useMemo(() => elements.filter((el) => Boolean(el.style?.is_unsorted) && el.element_type !== 'line'), [elements]);
 
   // Canvas Element Loader & Non-blocking Background Sync
   useEffect(() => {
@@ -2240,8 +2244,6 @@ export const App: React.FC = () => {
 
         {/* Infinite Canvas Viewport */}
         {(() => {
-          const canvasElements = elements.filter(el => !el.style?.is_unsorted);
-          const unsortedElements = elements.filter(el => Boolean(el.style?.is_unsorted) && el.element_type !== 'line');
           return (
             <>
               <Canvas
