@@ -137,21 +137,26 @@ impl BackupManager {
         Ok(deleted_count)
     }
 
-    /// Restores a backup file by safely copying it over the target db path.
-    /// Creates a pre-restore safety copy first (`milanote.db.pre_restore_<timestamp>.bak`).
-    pub fn restore_from_backup(backup_file: &Path, active_db_path: &Path) -> Result<PathBuf> {
+    /// Checks that a backup exists and is a readable SQLite database.
+    pub fn check_backup_file(backup_file: &Path) -> Result<()> {
         if !backup_file.exists() {
             return Err(AppError::NotFound(format!(
                 "Backup file not found: {}",
                 backup_file.display()
             )));
         }
+        let test_conn = Connection::open(backup_file)?;
+        let _user_version: i64 = test_conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        Ok(())
+    }
 
-        // Verify the backup file is a valid SQLite DB before touching active DB
-        {
-            let test_conn = Connection::open(backup_file)?;
-            let _user_version: i64 = test_conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        }
+    /// Restores a backup file by safely copying it over the target db path.
+    /// Creates a pre-restore safety copy first (`milanote.db.pre_restore_<timestamp>.bak`).
+    ///
+    /// The target must not be open. For the running app use `Database::restore_from_backup`.
+    pub fn restore_from_backup(backup_file: &Path, active_db_path: &Path) -> Result<PathBuf> {
+        // Verify the backup before touching the active DB
+        Self::check_backup_file(backup_file)?;
 
         // Create safety backup of active db if it exists
         let mut pre_restore_path = PathBuf::new();
