@@ -681,7 +681,8 @@ body, html, #root {
   z-index: 99999 !important;
   border: 1.5px solid #ffffff !important;
   opacity: 1 !important;
-  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.5), 0 3px 8px rgba(0, 0, 0, 0.3) !important;
+  /* The white ring thickens the border: a hairline flickers between grey and white on a tilt. */
+  box-shadow: 0 0 0 1px #ffffff, 0 14px 28px rgba(0, 0, 0, 0.5), 0 3px 8px rgba(0, 0, 0, 0.3) !important;
   will-change: transform;
   transform-origin: center center !important;
 }
@@ -2060,6 +2061,12 @@ body, html, #root {
   border: none !important;
   box-shadow: none !important;
   overflow: visible !important;
+}
+
+/* An all but invisible margin. Without it the white outline is the very edge of the moving
+   layer, which isn't smoothed, so a tilted picture gets a stair-stepped border. */
+.milanote-card.image-card-wrapper.dragging {
+  box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.01) !important;
 }
 
 .milanote-card.image-card-wrapper .card-body {
