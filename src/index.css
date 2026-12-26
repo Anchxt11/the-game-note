@@ -606,6 +606,11 @@ body, html, #root {
   text-rendering: geometricPrecision !important;
 }
 
+/* Cards are moved with pointer events. The browser's own picture drag would cancel that. */
+.canvas-plane img {
+  -webkit-user-drag: none;
+}
+
 /* FLOATING TOP RIGHT "0 UNSORTED" PILL BUTTON */
 .unsorted-pill-btn {
   position: absolute;
@@ -676,9 +681,33 @@ body, html, #root {
   z-index: 99999 !important;
   border: 1.5px solid #ffffff !important;
   opacity: 1 !important;
-  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.5), 0 3px 8px rgba(0, 0, 0, 0.3) !important;
+  /* The white ring thickens the border: a hairline flickers between grey and white on a tilt. */
+  box-shadow: 0 0 0 1px #ffffff, 0 14px 28px rgba(0, 0, 0, 0.5), 0 3px 8px rgba(0, 0, 0, 0.3) !important;
+}
+
+/* Holds copies of the cards being moved. Text settings match .canvas-plane. */
+.drag-ghost-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: geometricPrecision;
+}
+
+.drag-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
   will-change: transform;
-  transform-origin: center center !important;
+}
+
+.drag-ghost-scale {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
 }
 
 .milanote-card.drag-settle-animation,
@@ -2057,6 +2086,12 @@ body, html, #root {
   overflow: visible !important;
 }
 
+/* An all but invisible margin. Without it the white outline is the very edge of the moving
+   layer, which isn't smoothed, so a tilted picture gets a stair-stepped border. */
+.milanote-card.image-card-wrapper.dragging {
+  box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.01) !important;
+}
+
 .milanote-card.image-card-wrapper .card-body {
   padding: 0 !important;
   margin: 0 !important;
@@ -2078,11 +2113,6 @@ body, html, #root {
 .milanote-card.image-card-wrapper.selected .image-photo-wrap img {
   outline: none;
   box-shadow: none;
-}
-
-.milanote-card.image-card-wrapper.dragging .image-photo-wrap img {
-  opacity: 1;
-  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.8) !important;
 }
 
 .column-image-card {

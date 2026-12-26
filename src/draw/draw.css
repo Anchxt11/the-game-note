@@ -21,6 +21,8 @@
 }
 .milanote-card.drawing-card-wrapper.selected,
 .milanote-card.drawing-card-wrapper.dragging { outline: 1.5px solid #ffffff; }
+/* Keeps the outline smooth while tilted, as for pictures in index.css. */
+.milanote-card.drawing-card-wrapper.drawing-card-wrapper.dragging { box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.01) !important; }
 .milanote-card.drawing-card-wrapper:not(.selected) .card-diagonal-grip-se { display: none; }
 
 /* Only the strokes of a drawing take clicks, so cards it is drawn around stay usable. The

@@ -5,16 +5,19 @@ import { useSim } from '../sim/SimContext';
 import { useWiki } from './WikiContext';
 import type { EntryCardContent } from './types';
 import { WikiIcon, displayValue } from './wikiUtils';
-import { useImageRef } from './ImagePicker';
+import { parseImageRef } from './ImagePicker';
+import { useImagePreview } from '../services/imagePreview';
 
 interface Props {
   el: Element;
+  /** Width on screen in device pixels, which decides how detailed the cover is. */
+  displayWidth: number;
   isEditing: boolean;
   onSetEditingElement: (id: string | null) => void;
 }
 
 /** A wiki entry shown on a board. Double-click (or tap) opens the entry page. */
-export const EntryCard: React.FC<Props> = ({ el, isEditing, onSetEditingElement }) => {
+export const EntryCard: React.FC<Props> = ({ el, displayWidth, isEditing, onSetEditingElement }) => {
   const wiki = useWiki();
   const { registry } = useSim();
   const entryId = (el.content as EntryCardContent)?.entry_id;
@@ -44,7 +47,8 @@ export const EntryCard: React.FC<Props> = ({ el, isEditing, onSetEditingElement 
     }
     return null;
   })();
-  const cover = useImageRef(coverRef);
+  const { fileId, url } = parseImageRef(coverRef);
+  const cover = useImagePreview(fileId, url, displayWidth);
 
   if (!data) {
     return (
@@ -71,9 +75,9 @@ export const EntryCard: React.FC<Props> = ({ el, isEditing, onSetEditingElement 
     <div className="gn-entry-card-wrap" onDoubleClick={(e) => { e.stopPropagation(); wiki.openEntry(entry.id); }}>
     {coverRef && (
       <div className="gn-entry-card-cover">
-        {cover.src && !cover.error
-          ? <img src={cover.src} alt="" draggable={false} />
-          : <span>{cover.loading ? 'Loading image…' : 'Image unavailable'}</span>}
+        {cover.url && !cover.error
+          ? <img src={cover.url} alt="" draggable={false} />
+          : <span>{cover.loading || cover.preparing ? 'Loading image…' : 'Image unavailable'}</span>}
       </div>
     )}
     <div

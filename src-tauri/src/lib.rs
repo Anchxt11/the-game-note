@@ -1,4 +1,8 @@
 mod commands;
+#[cfg(target_os = "linux")]
+mod linux_frame_rate;
+#[cfg(target_os = "linux")]
+mod linux_vblank;
 mod sync_state;
 mod wiki_commands;
 
@@ -291,8 +295,9 @@ pub fn run() {
                     interval.tick().await;
                     if let Ok(results) = coord_periodic.trigger_sync(None).await {
                         let pulled: usize = results.iter().map(|(_, s)| s.rows_pulled).sum();
-                        let pushed: usize = results.iter().map(|(_, s)| s.rows_pushed).sum();
-                        if pulled > 0 || pushed > 0 {
+                        // Only for changes from elsewhere: reloading the board after sending our own
+                        // edits made the app hitch a moment after each one.
+                        if pulled > 0 {
                             let _ = app_periodic.emit("sync-applied", ());
                         }
                         if let Ok(status) = coord_periodic.get_status().await {
@@ -311,6 +316,16 @@ pub fn run() {
                 app_data_dir: app_data_dir.clone(),
                 sync_keys: Arc::new(RwLock::new(sync_keys)),
             };
+
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.with_webview(|webview| {
+                    if !linux_frame_rate::follow_screen(&webview.inner()) {
+                        log::info!("This WebKitGTK version keeps its default frame rate");
+                    }
+                    linux_frame_rate::pace_window(&webview.inner());
+                });
+            }
 
             app.manage(db);
             app.manage(storage);

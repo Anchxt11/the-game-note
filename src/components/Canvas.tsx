@@ -1,4 +1,5 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'react';
+import { flushSync } from 'react-dom';
 import { UnsortedDrawer } from './UnsortedDrawer';
 import { invoke } from '@tauri-apps/api/core';
 import { CommentCard } from './CommentCard';
@@ -51,7 +52,9 @@ import {
   RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
-import { useImageAttachment, imageCache } from '../services/imageCache';
+import { createDragGhosts } from '../utils/dragGhosts';
+import { imageCache } from '../services/imageCache';
+import { useImagePreview } from '../services/imagePreview';
 import { BoardIconRenderer, getBoardThemeForTitle } from '../utils/boardIconUtils';
 
 const isLightColor = (hex?: string): boolean => {
@@ -526,8 +529,32 @@ const ImageCaptionEditorComponent: React.FC<ImageCaptionEditorComponentProps> = 
   );
 };
 
+/**
+ * A part of the canvas that can redraw by itself. Lines and the selection box follow the
+ * pointer on every frame; redrawing the whole board for that made dragging stutter.
+ */
+const LiveLayer: React.FC<{ listeners: Set<() => void>; children: () => React.ReactNode }> = ({ listeners, children }) => {
+  const [, setTick] = useState(0);
+  useLayoutEffect(() => {
+    const redraw = () => setTick((t) => t + 1);
+    listeners.add(redraw);
+    return () => {
+      listeners.delete(redraw);
+    };
+  }, [listeners]);
+  return <>{children()}</>;
+};
+
+/** One card. Skipped while nothing it shows has changed, so a click redraws two cards, not all. */
+const CardSlot = React.memo<{ el: Element; view: string; dep: unknown; live: boolean; render: () => React.ReactNode }>(
+  ({ render }) => <>{render()}</>,
+  (a, b) => !a.live && !b.live && a.el === b.el && a.view === b.view && a.dep === b.dep
+);
+
 interface ImageCardProps {
   el: Element;
+  /** Width on screen in device pixels, which decides how detailed the shown copy is. */
+  displayWidth: number;
   inColumn: boolean;
   isSelected: boolean;
   isEditing: boolean;
@@ -541,6 +568,7 @@ interface ImageCardProps {
 
 const ImageCard: React.FC<ImageCardProps> = ({
   el,
+  displayWidth,
   inColumn,
   isSelected,
   isEditing,
@@ -551,8 +579,8 @@ const ImageCard: React.FC<ImageCardProps> = ({
   onContentChange,
   dragRef,
 }) => {
-  const { url: imgUrl, loading: isSyncing, error: isError } = useImageAttachment(el.content?.file_id, el.content?.url);
-  const hasImage = Boolean(imgUrl && imgUrl.trim().length > 0 && !imgUrl.includes('unsplash.com/photo-1618005182384-a83a8bd57fbe'));
+  const { url: imgUrl, width: fullWidth, height: fullHeight, loading: isSyncing, error: isError, preparing } = useImagePreview(el.content?.file_id, el.content?.url, displayWidth);
+  const hasImage = preparing || Boolean(imgUrl && imgUrl.trim().length > 0 && !imgUrl.includes('unsplash.com/photo-1618005182384-a83a8bd57fbe'));
   const hasFileId = Boolean(el.content?.file_id);
 
   return (
@@ -665,24 +693,31 @@ const ImageCard: React.FC<ImageCardProps> = ({
         </div>
       ) : (
         <div className="image-photo-wrap" style={(!inColumn && Boolean(el.content?.show_caption) && ((dragRef.current?.isResize && dragRef.current?.elementId === el.id && dragRef.current?.liveHeight) ? dragRef.current.liveHeight : el.height)) ? { height: `${(dragRef.current?.isResize && dragRef.current?.elementId === el.id && dragRef.current?.liveHeight) ? dragRef.current.liveHeight : el.height}px`, borderRadius: 0, position: 'relative' } : { borderRadius: 0, position: 'relative' }}>
-          <img
+          {preparing ? (
+            // Holds the picture's place for the moment it takes to make the copy.
+            <div style={{ width: '100%', aspectRatio: `${el.width || 340} / ${el.height || 220}` }} />
+          ) : <img
             src={imgUrl}
             alt="Art"
+            draggable={false}
             style={{ borderRadius: 0 }}
             onLoad={(e) => {
               const img = e.currentTarget;
               if (!inColumn && img.naturalWidth && img.naturalHeight) {
-                const naturalAspect = img.naturalWidth / img.naturalHeight;
+                // The shown copy's size is rounded, so go by the original's when it's known.
+                const naturalAspect = fullWidth && fullHeight ? fullWidth / fullHeight : img.naturalWidth / img.naturalHeight;
                 const currentWidth = el.width || 340;
                 const currentHeight = el.height || 220;
                 const currentAspect = currentWidth / currentHeight;
                 if (Math.abs(naturalAspect - currentAspect) > 0.02) {
                   const optimalHeight = Math.max(40, Math.round(currentWidth / naturalAspect));
-                  onUpdateElementPositions([{ id: el.id, x: el.x, y: el.y, width: currentWidth, height: optimalHeight, z_index: el.z_index || 10 }]);
+                  if (optimalHeight !== currentHeight) {
+                    onUpdateElementPositions([{ id: el.id, x: el.x, y: el.y, width: currentWidth, height: optimalHeight, z_index: el.z_index || 10 }]);
+                  }
                 }
               }
             }}
-          />
+          />}
           {isSelected && (
             <button
               type="button"
@@ -1542,6 +1577,12 @@ export const Canvas: React.FC<CanvasProps> = ({
   }, []);
 
   const [dragTick, setDragTick] = useState(0);
+  const lineLayersRef = useRef(new Set<() => void>());
+  const selectionLayerRef = useRef(new Set<() => void>());
+  /** Redraws only the lines, in the same frame as the card they are attached to. */
+  const redrawLines = useCallback(() => {
+    flushSync(() => lineLayersRef.current.forEach((redraw) => redraw()));
+  }, []);
   const [hoveredLineTarget, setHoveredLineTarget] = useState<{ elementId: string; box: { x: number; y: number; width: number; height: number }; isBoard?: boolean } | null>(null);
   const hoveredElementIdRef = useRef<string | null>(null);
   const lineSnapModeRef = useRef<'center' | 'advanced'>('center');
@@ -2928,6 +2969,14 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   }, [columns, getColumnChildren, elements, isHoveringUnsorted, onOpenUnsortedDrawer, onMoveElementToBoard, onOpenBoard, onSetHoveringTrash, screenToCanvas, setDropInsertIndex]);
 
+  const ghostLayerRef = useRef<HTMLDivElement>(null);
+  const [dragGhosts] = useState(createDragGhosts);
+  // Every way a drag can end resets activeDragId, and this runs before the next paint.
+  useLayoutEffect(() => {
+    if (!activeDragId) dragGhosts.clear();
+  }, [activeDragId, dragGhosts]);
+  useEffect(() => () => dragGhosts.clear(), [dragGhosts]);
+
   const startDragRafLoop = useCallback(() => {
     if (dragRafRef.current !== null) return;
 
@@ -2944,23 +2993,22 @@ export const Canvas: React.FC<CanvasProps> = ({
 
       const isDesktop = !isTouchPrimary() && !isPhoneScreen();
 
-      // Smooth physical dynamic tilt with velocity-decay filtering (immune to USB mouse polling jitter)
+      // The card leans with its speed. Speed is taken once per frame and eased by elapsed time:
+      // measured per mouse event it was noisy, and the trembling angle made edges shimmer.
       if (isDesktop) {
         const now = performance.now();
-        const timeSinceMove = now - (drag.lastMoveTime || now);
-        if (timeSinceMove > 40) {
-          drag.smoothVx = (drag.smoothVx || 0) * 0.65;
-          if (Math.abs(drag.smoothVx) < 0.05) drag.smoothVx = 0;
-        }
-        const targetTilt = Math.max(-1.5, Math.min(1.5, (drag.smoothVx || 0) * 0.08));
-        drag.currentTilt = (drag.currentTilt || 0) * 0.8 + targetTilt * 0.2;
-        if (Math.abs(drag.currentTilt) < 0.01) {
-          drag.currentTilt = 0;
-        }
+        const dt = Math.min(50, Math.max(1, now - (drag.lastMoveTime ?? now - 16)));
+        const vx = ((drag.clientX - (drag.lastClientX ?? drag.clientX)) / dt) * 16.67;
+        drag.lastMoveTime = now;
+        drag.lastClientX = drag.clientX;
+        drag.smoothVx = (drag.smoothVx || 0) + (vx - (drag.smoothVx || 0)) * (1 - Math.exp(-dt / 70));
+        const targetTilt = Math.max(-1.5, Math.min(1.5, drag.smoothVx * 0.08));
+        drag.currentTilt = (drag.currentTilt || 0) + (targetTilt - (drag.currentTilt || 0)) * (1 - Math.exp(-dt / 70));
+        if (Math.abs(targetTilt) < 0.02 && Math.abs(drag.currentTilt) < 0.02) drag.currentTilt = 0;
       } else {
         drag.currentTilt = 0;
       }
-      const tiltDeg = isDesktop ? (drag.currentTilt || 0).toFixed(2) : '0';
+      const tiltDeg = isDesktop ? (drag.currentTilt || 0).toFixed(3) : '0';
 
       drag.dragGroup.forEach((item) => {
         const elDiv = document.getElementById(`milanote-el-${item.id}`);
@@ -2974,7 +3022,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             elDiv.style.top = `${drag.clientY - drag.offsetY}px`;
             elDiv.style.zIndex = '999999';
             const colTransform = isDesktop
-              ? `scale(1.02) rotate(${tiltDeg}deg)`
+              ? `rotate(${tiltDeg}deg)`
               : 'none';
             elDiv.style.transform = colTransform;
             if (elDiv.classList.contains('column-board-row')) {
@@ -2984,23 +3032,23 @@ export const Canvas: React.FC<CanvasProps> = ({
               elDiv.style.height = `${item.origHeight || 220}px`;
             }
           } else {
-            const newX = Number((item.origX + drag.currentDx).toFixed(1));
-            const newY = Number((item.origY + drag.currentDy).toFixed(1));
+            const newX = item.origX + drag.currentDx;
+            const newY = item.origY + drag.currentDy;
             item.currentX = newX;
             item.currentY = newY;
-            const animTransform = isDesktop
-              ? `translate(${newX}px, ${newY}px) scale(1.02) rotate(${tiltDeg}deg)`
-              : `translate(${newX}px, ${newY}px)`;
-            elDiv.style.transform = animTransform;
-            elDiv.style.transformOrigin = 'center center';
+            // Not tilted: the lines follow this box, and only its copy is seen.
+            elDiv.style.transform = `translate(${newX}px, ${newY}px)`;
+            if (ghostLayerRef.current && elDiv.classList.contains('dragging')) {
+              const p = panRef.current;
+              const s = scaleRef.current;
+              dragGhosts.move(ghostLayerRef.current, item.id, elDiv, newX * s + p.x, newY * s + p.y, s, Number(tiltDeg));
+            }
           }
         }
       });
 
       checkDragTargets(drag.clientX, drag.clientY, drag.elementId, drag.dragGroup);
-      if (lineElements.length > 0) {
-        setDragTick((t) => (t + 1) % 1000000);
-      }
+      if (lineElements.length > 0) redrawLines();
 
       if (dragRef.current) {
         dragRafRef.current = requestAnimationFrame(tick);
@@ -3010,7 +3058,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     };
 
     dragRafRef.current = requestAnimationFrame(tick);
-  }, [canvasToScreen, screenToCanvas, checkDragTargets, scale, lineElements]);
+  }, [canvasToScreen, screenToCanvas, checkDragTargets, scale, lineElements, redrawLines, dragGhosts]);
 
   const handleMouseMove = useCallback((e: MouseEvent | PointerEvent) => {
     const ptr = e as PointerEvent;
@@ -3345,7 +3393,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       const pos = screenToCanvas(e.clientX, e.clientY);
       const updatedBox = { ...selectionRef.current, currentX: pos.x, currentY: pos.y };
       selectionRef.current = updatedBox;
-      setSelectionBox(updatedBox);
+      selectionLayerRef.current.forEach((redraw) => redraw());
 
       const minX = Math.min(updatedBox.startX, updatedBox.currentX);
       const maxX = Math.max(updatedBox.startX, updatedBox.currentX);
@@ -3627,18 +3675,9 @@ export const Canvas: React.FC<CanvasProps> = ({
             elDiv.style.minHeight = '0px';
           }
         }
-        setDragTick((t) => (t + 1) % 1000000);
+        if (item.elementType === 'image') redrawLines();
+        else setDragTick((t) => (t + 1) % 1000000);
       } else {
-        const now = performance.now();
-        if (dragRef.current.lastMoveTime) {
-          const dt = Math.max(1, now - dragRef.current.lastMoveTime);
-          const deltaX = e.clientX - (dragRef.current.lastClientX ?? e.clientX);
-          const rawVx = (deltaX / dt) * 16.67;
-          dragRef.current.smoothVx = (dragRef.current.smoothVx || 0) * 0.75 + rawVx * 0.25;
-        }
-        dragRef.current.lastMoveTime = now;
-        dragRef.current.lastClientX = e.clientX;
-
         dragRef.current.targetDx = dx;
         dragRef.current.targetDy = dy;
         dragRef.current.currentDx = dx;
@@ -3646,13 +3685,13 @@ export const Canvas: React.FC<CanvasProps> = ({
         dragRef.current.clientX = e.clientX;
         dragRef.current.clientY = e.clientY;
         dragRef.current.dragGroup.forEach((item) => {
-          item.currentX = Number((item.origX + dx).toFixed(1));
-          item.currentY = Number((item.origY + dy).toFixed(1));
+          item.currentX = item.origX + dx;
+          item.currentY = item.origY + dy;
         });
         startDragRafLoop();
       }
     }
-  }, [isPanning, scale, screenToCanvas, canvasToScreen, elements, onMultiSelect, onSetHoveringTrash, columns, activeDragId, setLineDragPreview, computeLineEndpoint, onContentChange, headerResize, onMoveElementToBoard, onOpenBoard, isHoveringUnsorted, onOpenUnsortedDrawer, startDragRafLoop, clampPan, onDragChange]);
+  }, [isPanning, scale, screenToCanvas, canvasToScreen, elements, onMultiSelect, onSetHoveringTrash, columns, activeDragId, setLineDragPreview, computeLineEndpoint, onContentChange, headerResize, onMoveElementToBoard, onOpenBoard, isHoveringUnsorted, onOpenUnsortedDrawer, startDragRafLoop, redrawLines, clampPan, onDragChange]);
 
   const handleMouseUp = useCallback((e: MouseEvent | PointerEvent) => {
     const ptr = e as PointerEvent;
@@ -3810,7 +3849,8 @@ export const Canvas: React.FC<CanvasProps> = ({
       }
       if (unsortedPillEl) {
         const pRect = unsortedPillEl.getBoundingClientRect();
-        if (e.clientX >= pRect.left && e.clientX <= pRect.right && e.clientY >= pRect.top && e.clientY <= pRect.bottom) {
+        // Hidden on desktop, where its empty box at 0,0 would match a cancelled drag.
+        if (pRect.width > 0 && e.clientX >= pRect.left && e.clientX <= pRect.right && e.clientY >= pRect.top && e.clientY <= pRect.bottom) {
           overUnsortedDrawer = true;
         }
       }
@@ -4799,7 +4839,61 @@ export const Canvas: React.FC<CanvasProps> = ({
     setActiveLineHandleDrag(el.id);
   };
 
+  // A skipped card keeps the event handlers of the render it was last drawn in. Going through
+  // `latest` makes those handlers act on the current selection and elements all the same.
+  const current = {
+    handleElementMouseDown,
+    handleQuickConnectStart,
+    handleDetachOrMergeTask,
+    isTouchHoldContextMenu,
+    onSelectElement,
+    onMultiSelect,
+    onSetEditingElement,
+    onContentChange,
+    onStyleChange,
+    onOpenBoard,
+    onContextMenu,
+    onUpdateElementPositions,
+    onUploadImageForElement,
+    onDeleteElement,
+    onSetRenamingLink,
+    onSelectTableCells,
+    selectedElementId,
+    selectedIds,
+  };
+  const latest = useRef(current);
+  latest.current = current;
+  const cardHandlers = useMemo(() => {
+    type Handlers = Omit<typeof current, 'selectedElementId' | 'selectedIds'>;
+    const viaLatest = <K extends keyof Handlers>(name: K) =>
+      ((...args: unknown[]) => (latest.current[name] as ((...a: unknown[]) => unknown) | undefined)?.(...args)) as NonNullable<Handlers[K]>;
+    return {
+      handleElementMouseDown: viaLatest('handleElementMouseDown'),
+      handleQuickConnectStart: viaLatest('handleQuickConnectStart'),
+      handleDetachOrMergeTask: viaLatest('handleDetachOrMergeTask'),
+      isTouchHoldContextMenu: viaLatest('isTouchHoldContextMenu'),
+      onSelectElement: viaLatest('onSelectElement'),
+      onMultiSelect: viaLatest('onMultiSelect'),
+      onSetEditingElement: viaLatest('onSetEditingElement'),
+      onContentChange: viaLatest('onContentChange'),
+      onStyleChange: viaLatest('onStyleChange'),
+      onOpenBoard: viaLatest('onOpenBoard'),
+      onContextMenu: viaLatest('onContextMenu'),
+      onUpdateElementPositions: viaLatest('onUpdateElementPositions'),
+      onUploadImageForElement: viaLatest('onUploadImageForElement'),
+      onDeleteElement: viaLatest('onDeleteElement'),
+      onSetRenamingLink: viaLatest('onSetRenamingLink'),
+      onSelectTableCells: viaLatest('onSelectTableCells'),
+    };
+  }, []);
+
   const renderCardContent = (el: Element, inColumn: boolean = false, customMouseDown?: (e: React.MouseEvent, el: Element) => void) => {
+    const {
+      handleElementMouseDown, handleQuickConnectStart, handleDetachOrMergeTask, isTouchHoldContextMenu,
+      onSelectElement, onMultiSelect, onSetEditingElement, onContentChange,
+      onStyleChange, onOpenBoard, onContextMenu, onUpdateElementPositions,
+      onUploadImageForElement, onDeleteElement, onSetRenamingLink, onSelectTableCells,
+    } = cardHandlers;
     const isEditing = editingElementId === el.id;
 
     if (el.element_type === 'variable') {
@@ -4818,7 +4912,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       return <StrokeCard el={el} inColumn={inColumn} />;
     }
     if (el.element_type === 'entry') {
-      return <EntryCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
+      return <EntryCard el={el} displayWidth={(el.width || 340) * scale * (window.devicePixelRatio || 1)} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
     }
 
     if (el.element_type === 'nested_board') {
@@ -4868,7 +4962,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 onOpenBoard(el.content.shortcut_target_id || el.id);
                 return;
               }
-              if (selectedElementId !== el.id || selectedIds.length > 1) {
+              if (latest.current.selectedElementId !== el.id || latest.current.selectedIds.length > 1) {
                 onSelectElement(el.id);
                 if (onMultiSelect) onMultiSelect([el.id]);
               }
@@ -5048,6 +5142,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       return (
         <ImageCard
           el={el}
+          displayWidth={(el.width || 340) * scale * (window.devicePixelRatio || 1)}
           inColumn={inColumn}
           isSelected={isSelected}
           isEditing={isEditing}
@@ -5532,6 +5627,11 @@ export const Canvas: React.FC<CanvasProps> = ({
     if (el.element_type === 'nested_board' && inColumn) {
       return renderCardContent(el, true, customMouseDown);
     }
+    const {
+      handleElementMouseDown, handleQuickConnectStart, isTouchHoldContextMenu,
+      onSelectElement, onMultiSelect, onSetEditingElement, onContentChange,
+      onStyleChange, onOpenBoard, onContextMenu,
+    } = cardHandlers;
 
     const isSelected = selectedElementId === el.id || selectedIds.includes(el.id);
     const isDragging = Boolean(
@@ -5554,14 +5654,10 @@ export const Canvas: React.FC<CanvasProps> = ({
       const dragItem = isDragging ? dragRef.current?.dragGroup.find(g => g.id === el.id) : null;
       const posX = (dragItem && dragItem.currentX !== undefined) ? dragItem.currentX : el.x;
       const posY = (dragItem && dragItem.currentY !== undefined) ? dragItem.currentY : el.y;
-      const isDesktop = !isTouchPrimary() && !isPhoneScreen();
-      const tiltDeg = (isDragging && isDesktop) ? (dragRef.current?.currentTilt || 0).toFixed(2) : '0';
       const colTransform = isThisResizing
         ? `translate(${Math.round(el.x)}px, ${Math.round(el.y)}px)`
         : (isDragging
-            ? (isDesktop
-                ? `translate(${Math.round(posX)}px, ${Math.round(posY)}px) scale(1.02) rotate(${tiltDeg}deg)`
-                : `translate(${Math.round(posX)}px, ${Math.round(posY)}px)`)
+            ? `translate(${posX}px, ${posY}px)`
             : `translate(${Math.round(el.x)}px, ${Math.round(el.y)}px)`);
       return (
         <div
@@ -5610,7 +5706,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 onSetEditingElement(el.id);
                 return;
               }
-              if (selectedElementId !== el.id || selectedIds.length > 1) {
+              if (latest.current.selectedElementId !== el.id || latest.current.selectedIds.length > 1) {
                 onSelectElement(el.id);
                 if (onMultiSelect) onMultiSelect([el.id]);
               }
@@ -5716,7 +5812,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                     if (children.length === 0) {
                       return <div className="column-empty-placeholder" />;
                     }
-                    return children.map((child) => renderStandardCard(child, true));
+                    return children.map((child) => renderCard(child, true));
                   }
                   const childNodes: React.ReactNode[] = [];
                   let nonDragIdx = 0;
@@ -5730,10 +5826,10 @@ export const Canvas: React.FC<CanvasProps> = ({
                         if (dragOverColumnId === el.id && dropInsertIndex === nonDragIdx) {
                           childNodes.push(<div key={`drop-ind-${nonDragIdx}`} className="column-insertion-indicator" />);
                         }
-                        childNodes.push(renderStandardCard(child, true));
+                        childNodes.push(renderCard(child, true));
                         nonDragIdx++;
                       } else {
-                        childNodes.push(renderStandardCard(child, true));
+                        childNodes.push(renderCard(child, true));
                       }
                     });
                   }
@@ -5780,12 +5876,8 @@ export const Canvas: React.FC<CanvasProps> = ({
       const dragItem = isDragging ? dragRef.current?.dragGroup.find(g => g.id === el.id) : null;
       const posX = (dragItem && dragItem.currentX !== undefined) ? dragItem.currentX : el.x;
       const posY = (dragItem && dragItem.currentY !== undefined) ? dragItem.currentY : el.y;
-      const isDesktop = !isTouchPrimary() && !isPhoneScreen();
-      const tiltDeg = (isDragging && isDesktop) ? (dragRef.current?.currentTilt || 0).toFixed(2) : '0';
       const boardTransform = isDragging
-        ? (isDesktop
-            ? `translate(${Math.round(posX)}px, ${Math.round(posY)}px) scale(1.02) rotate(${tiltDeg}deg)`
-            : `translate(${Math.round(posX)}px, ${Math.round(posY)}px)`)
+        ? `translate(${posX}px, ${posY}px)`
         : `translate(${Math.round(posX)}px, ${Math.round(posY)}px)`;
       return (
         <div
@@ -5835,7 +5927,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 onOpenBoard(el.content.shortcut_target_id || el.id);
                 return;
               }
-              if (selectedElementId !== el.id || selectedIds.length > 1) {
+              if (latest.current.selectedElementId !== el.id || latest.current.selectedIds.length > 1) {
                 onSelectElement(el.id);
                 if (onMultiSelect) onMultiSelect([el.id]);
               }
@@ -5950,14 +6042,10 @@ export const Canvas: React.FC<CanvasProps> = ({
     const dragItem = isDragging ? dragRef.current?.dragGroup.find(g => g.id === el.id) : null;
     const posX = (dragItem && dragItem.currentX !== undefined) ? dragItem.currentX : el.x;
     const posY = (dragItem && dragItem.currentY !== undefined) ? dragItem.currentY : el.y;
-    const isDesktop = !isTouchPrimary() && !isPhoneScreen();
-    const tiltDeg = (isDragging && isDesktop) ? (dragRef.current?.currentTilt || 0).toFixed(2) : '0';
     const cardTransform = isThisResizing
       ? `translate(${Math.round(el.x)}px, ${Math.round(el.y)}px)`
       : (isDragging
-          ? (isDesktop
-              ? `translate(${Math.round(posX)}px, ${Math.round(posY)}px) scale(1.02) rotate(${tiltDeg}deg)`
-              : `translate(${Math.round(posX)}px, ${Math.round(posY)}px)`)
+            ? `translate(${posX}px, ${posY}px)`
           : `translate(${Math.round(el.x)}px, ${Math.round(el.y)}px)`);
     const beingDrawn = drawing?.element?.id === el.id;
     const pointerHandlers = {
@@ -6003,7 +6091,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           }
           return;
         }
-        if (selectedElementId !== el.id || selectedIds.length > 1) {
+        if (latest.current.selectedElementId !== el.id || latest.current.selectedIds.length > 1) {
           onSelectElement(el.id);
           if (onMultiSelect) onMultiSelect([el.id]);
         }
@@ -6097,12 +6185,39 @@ export const Canvas: React.FC<CanvasProps> = ({
     );
   };
 
-  const selectionRect = selectionBox && (Math.abs(selectionBox.currentX - selectionBox.startX) > 2 || Math.abs(selectionBox.currentY - selectionBox.startY) > 2) ? {
-    left: Math.min(selectionBox.startX, selectionBox.currentX),
-    top: Math.min(selectionBox.startY, selectionBox.currentY),
-    width: Math.abs(selectionBox.currentX - selectionBox.startX),
-    height: Math.abs(selectionBox.currentY - selectionBox.startY)
-  } : null;
+  /** Everything outside the element itself that changes how its card looks must be listed here. */
+  const renderCard = (el: Element, inColumn: boolean) => {
+    const isSelected = selectedElementId === el.id || selectedIds.includes(el.id);
+    const isEditing = editingElementId === el.id;
+    const drag = dragRef.current;
+    const live =
+      activeDragId === el.id ||
+      Boolean(drag && (drag.elementId === el.id || drag.dragGroup.some((g) => g.id === el.id))) ||
+      // Columns draw other cards, and an open table has a selection of its own.
+      el.element_type === 'column' ||
+      (el.element_type === 'table' && (isSelected || isEditing));
+    const isHoverTarget = Boolean(hoveredBoardId) && (hoveredBoardId === el.id || hoveredBoardId === el.content?.target_board_id);
+    const view = [
+      inColumn, isSelected, isEditing, isHoverTarget,
+      renamingLinkId === el.id,
+      dragOverTaskListId === el.id,
+      drawing?.element?.id === el.id,
+      el.element_type === 'image' || el.element_type === 'entry' ? scale : '',
+    ].join();
+    const dep = el.element_type === 'table' ? simRegistry : el.element_type === 'comment' ? elements : null;
+    return <CardSlot key={el.id} el={el} view={view} dep={dep} live={live} render={() => renderStandardCard(el, inColumn)} />;
+  };
+
+  const getSelectionRect = () => {
+    // The ref is ahead of the state while the box is being dragged.
+    const box = selectionBox && (selectionRef.current || selectionBox);
+    return box && (Math.abs(box.currentX - box.startX) > 2 || Math.abs(box.currentY - box.startY) > 2) ? {
+      left: Math.min(box.startX, box.currentX),
+      top: Math.min(box.startY, box.currentY),
+      width: Math.abs(box.currentX - box.startX),
+      height: Math.abs(box.currentY - box.startY)
+    } : null;
+  };
 
   const gridStyle = getGridStyle(pan.x, pan.y, scale, minScaleRef.current);
 
@@ -6141,19 +6256,15 @@ export const Canvas: React.FC<CanvasProps> = ({
           transform: `translate(${Math.round(pan.x)}px, ${Math.round(pan.y)}px) scale(${scale})`,
         }}
       >
-        {selectionRect && (
-          <div
-            className="rubber-band-selection"
-            style={{
-              left: selectionRect.left,
-              top: selectionRect.top,
-              width: selectionRect.width,
-              height: selectionRect.height,
-            }}
-          />
-        )}
+        <LiveLayer listeners={selectionLayerRef.current}>
+          {() => {
+            const rect = getSelectionRect();
+            return rect && <div className="rubber-band-selection" style={rect} />;
+          }}
+        </LiveLayer>
 
         {/* INTERACTIVE LINES LAYER (BASE SVG UNDER CARDS FOR UNSELECTED LINES) */}
+        <LiveLayer listeners={lineLayersRef.current}>{() => (
         <svg
           className="milanote-lines-layer"
           shapeRendering="geometricPrecision"
@@ -6240,12 +6351,14 @@ export const Canvas: React.FC<CanvasProps> = ({
             );
           })}
         </svg>
+        )}</LiveLayer>
 
-        {columns.map((column) => renderStandardCard(column, false))}
+        {columns.map((column) => renderCard(column, false))}
 
-        {rootElements.map((el) => renderStandardCard(el, false))}
+        {rootElements.map((el) => renderCard(el, false))}
 
         {/* INTERACTIVE OVERLAY FOR SELECTED LINES, HANDLES, AND SNAP MARKERS ABOVE CARDS */}
+        <LiveLayer listeners={lineLayersRef.current}>{() => (
         <svg
           className="milanote-lines-interactive-overlay"
           shapeRendering="geometricPrecision"
@@ -6485,9 +6598,10 @@ export const Canvas: React.FC<CanvasProps> = ({
             </g>
           )}
         </svg>
+        )}</LiveLayer>
 
         {/* LINE LABEL PILLS IN HTML LAYER OVER SVG */}
-        {lineElements.map((el) => {
+        <LiveLayer listeners={lineLayersRef.current}>{() => lineElements.map((el) => {
           const content = (lineDragPreview?.lineId === el.id ? lineDragPreview.content : el.content) || {};
           const showLabel = Boolean(content.show_label || (content.label && content.label.trim().length > 0));
           if (!showLabel) return null;
@@ -6558,8 +6672,11 @@ export const Canvas: React.FC<CanvasProps> = ({
               )}
             </div>
           );
-        })}
+        })}</LiveLayer>
       </div>
+
+      {/* COPIES OF THE CARDS BEING MOVED (see dragGhosts.ts) */}
+      <div ref={ghostLayerRef} className="drag-ghost-layer" />
 
       {/* FLOATING INLINE COMMENT BUBBLE */}
       {activeInlineComment && (() => {
