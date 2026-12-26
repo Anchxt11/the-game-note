@@ -3561,6 +3561,23 @@ export const Canvas: React.FC<CanvasProps> = ({
         } else if (item.elementType === 'image') {
           const aspectRatio = (item as any).imageAspect || ((item.origWidth && item.origHeight && item.origHeight > 0) ? (item.origWidth / item.origHeight) : (340 / 220));
           newHeight = Math.max(Math.round(newWidth / aspectRatio), 40);
+        } else if (item.elementType === 'entry') {
+          const hasCover = Boolean(document.querySelector(`#milanote-el-${CSS.escape(item.id)} .gn-entry-card-cover`));
+          if (hasCover) {
+            // With a picture it scales like an image: the corner follows whichever way you
+            // drag further, and the height follows the picture's own shape plus the text.
+            if (resizeDirection === 'se') {
+              const k = Math.abs(dx) >= Math.abs(dy)
+                ? (item.origWidth + dx) / item.origWidth
+                : (item.origHeight + dy) / Math.max(item.origHeight, 1);
+              newWidth = item.origWidth * k;
+            }
+            newWidth = Math.min(Math.max(newWidth, 160), 1600);
+            newHeight = item.origHeight;
+          } else {
+            // Without one it resizes freely (it never gets shorter than its text).
+            newWidth = Math.max(newWidth, 140);
+          }
         } else if (isStrokeCard(item.elementType)) {
           // Scale the strokes evenly. Small scribbles may stay small, unlike other cards.
           const smallest = Math.min(1, 24 / Math.max(item.origWidth, item.origHeight));
@@ -3581,7 +3598,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
         const elDiv = document.getElementById(`milanote-el-${elementId}`);
         const currentEl = elements.find((x) => x.id === elementId);
-        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
+        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || item.elementType === 'entry' || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
         if (elDiv) {
           elDiv.style.transform = `translate(${Math.round(item.origX)}px, ${Math.round(item.origY)}px)`;
           elDiv.style.width = `${newWidth}px`;
@@ -3598,7 +3615,11 @@ export const Canvas: React.FC<CanvasProps> = ({
               bannerWrap.style.maxHeight = 'none';
             }
           }
-          if (!isAutoHeightEl) {
+          if (item.elementType === 'entry') {
+            const hasCover = Boolean(elDiv.querySelector('.gn-entry-card-cover'));
+            elDiv.style.height = 'auto';
+            elDiv.style.minHeight = hasCover ? '0px' : `${newHeight}px`;
+          } else if (!isAutoHeightEl) {
             elDiv.style.height = `${newHeight}px`;
             elDiv.style.minHeight = `${newHeight}px`;
           } else {
@@ -3967,6 +3988,14 @@ export const Canvas: React.FC<CanvasProps> = ({
         } else if (isStrokeCard(item.elementType)) {
           newWidth = dragRef.current.liveWidth ?? item.origWidth;
           newHeight = dragRef.current.liveHeight ?? item.origHeight;
+        } else if (item.elementType === 'entry') {
+          // Store what is on screen. Without a picture the height is the one you chose
+          // (kept as a minimum), with one it follows the picture.
+          const finalDom = document.getElementById(`milanote-el-${item.id}`);
+          const hasCover = Boolean(finalDom?.querySelector('.gn-entry-card-cover'));
+          newHeight = finalDom ? Math.max(finalDom.offsetHeight, hasCover ? 0 : newHeight) : newHeight;
+          const entryEl = elements.find(x => x.id === item.id);
+          onStyleChange(item.id, { ...(entryEl?.style || {}), is_custom_size: !hasCover });
         }
 
         const updates: ElementPositionUpdate[] = [{ id: item.id, x: item.origX, y: item.origY, width: newWidth, height: newHeight, z_index: item.zIndex }];
@@ -3996,7 +4025,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         onUpdateElementPositions(updates);
         const elDiv = document.getElementById(`milanote-el-${item.id}`);
         const currentEl = elements.find((x) => x.id === item.id);
-        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
+        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || item.elementType === 'entry' || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
         if (elDiv) {
           elDiv.style.transform = `translate(${Math.round(item.origX)}px, ${Math.round(item.origY)}px)`;
           elDiv.style.width = `${newWidth}px`;
@@ -6001,7 +6030,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           transform: cardTransform,
           width: el.element_type === 'table' ? 'fit-content' : (isPinnedComment ? 18 : liveW),
           height: (inColumn || el.element_type === 'task_list' || isComment || isSimCard || (el.element_type === 'image' && Boolean(el.content?.show_caption)) || el.element_type === 'table' || (el.element_type === 'note' && !el.style?.is_custom_height && !isThisResizing && (!el.height || el.height <= 60)) || (el.element_type === 'link' && !el.style?.is_custom_size && !isThisResizing && (!el.height || el.height <= 60))) ? 'auto' : liveH,
-          minHeight: isSimCard ? 0 : (el.element_type === 'task_list' || (el.element_type === 'note' && !el.style?.is_custom_height && !isThisResizing && (!el.height || el.height <= 60)) || (el.element_type === 'link' && !el.style?.is_custom_size && !isThisResizing && (!el.height || el.height <= 60))) ? 60 : ((isComment || el.element_type === 'table') ? 0 : Math.min(60, liveH)),
+          minHeight: (el.element_type === 'entry' && el.style?.is_custom_size) ? liveH : isSimCard ? 0 : (el.element_type === 'task_list' || (el.element_type === 'note' && !el.style?.is_custom_height && !isThisResizing && (!el.height || el.height <= 60)) || (el.element_type === 'link' && !el.style?.is_custom_size && !isThisResizing && (!el.height || el.height <= 60))) ? 60 : ((isComment || el.element_type === 'table') ? 0 : Math.min(60, liveH)),
           // Design cards grow a form while edited; lift them so it isn't hidden under neighbours.
           zIndex: isDragging ? 99999 : (isComment ? 50000 + (el.z_index || 0) : (isSimCard && isEditing ? 40000 : (el.z_index || 10))),
           backgroundColor: customBg || undefined,

@@ -443,3 +443,29 @@ fn full_text_search_finds_boards_cards_and_entries() {
     assert!(db.search_all("plates", 20).unwrap().is_empty());
     assert!(db.search_all("", 20).unwrap().is_empty());
 }
+
+#[test]
+fn entry_images_are_found_for_file_sync() {
+    let db = Database::open_in_memory().unwrap();
+    let (_, game, _, _) = game_tree(&db);
+    let gid = game.id.to_string();
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+
+    let mut e = entry(&gid, None, "Iron Plate");
+    e.image_ref = Some(format!("file:{}", a));
+    let e = db.upsert_entry(&e).unwrap();
+    db.set_entry_value(&e.id, "icon_field", &json!(format!("file:{}", b))).unwrap();
+
+    // Web addresses and broken ids are not files.
+    let mut web = entry(&gid, None, "Copper");
+    web.image_ref = Some("https://example.com/x.png".into());
+    db.upsert_entry(&web).unwrap();
+    let mut bad = entry(&gid, None, "Bad");
+    bad.image_ref = Some("file:../../etc/passwd".into());
+    db.upsert_entry(&bad).unwrap();
+
+    let mut ids = milanote_core::wiki::referenced_file_ids(&db.conn());
+    ids.sort();
+    assert_eq!(ids, vec![a, b]);
+}

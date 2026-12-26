@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { ImagePicker } from './ImagePicker';
 import { X, Plus, Check } from 'lucide-react';
 import { useSim } from '../sim/SimContext';
 import { useWiki } from './WikiContext';
@@ -60,12 +61,12 @@ export const PropertyEditor: React.FC<Props> = ({ data, field, fields }) => {
     }
     case 'date':
       return <input type="date" className="gn-prop-input" value={typeof raw === 'string' ? raw : ''} onChange={(e) => set(e.target.value || null)} />;
-    case 'url':
     case 'image':
+      return <ImagePicker value={typeof raw === 'string' ? raw : null} onChange={set} />;
+    case 'url':
       return (
         <div className="gn-prop-col">
-          <TextInput value={typeof raw === 'string' ? raw : ''} placeholder={field.kind === 'image' ? 'Image URL' : 'https://…'} onCommit={set} />
-          {field.kind === 'image' && typeof raw === 'string' && raw && <img className="gn-prop-image" src={raw} alt="" />}
+          <TextInput value={typeof raw === 'string' ? raw : ''} placeholder="https://…" onCommit={set} />
         </div>
       );
     case 'long_text':
