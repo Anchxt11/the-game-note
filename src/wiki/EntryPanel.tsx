@@ -5,6 +5,7 @@ import { wikiApi } from './api';
 import { PropertyEditor, TextInput } from './PropertyEditor';
 import { WikiIcon } from './wikiUtils';
 import { EntryHistory } from './EntryHistory';
+import { ImagePicker } from './ImagePicker';
 import type { Backlink, EntryWithValues } from './types';
 
 /** How long after the last edit a version-history snapshot is taken. */
@@ -136,6 +137,7 @@ export const EntryPanel: React.FC = () => {
         <div className="gn-entry-panel-body"><EntryHistory data={data} /></div>
       ) : (
       <div className="gn-entry-panel-body">
+        <ImagePicker variant="cover" value={entry.image_ref} onChange={(image_ref) => wiki.updateEntry(entry.id, { image_ref })} />
         <input
           className="gn-entry-title-input"
           value={entry.title}

@@ -801,6 +801,9 @@ impl SyncCoordinator {
                     }
                 }
             }
+            drop(stmt);
+            // Wiki entry images ("file:<id>" in entries.image_ref and image properties).
+            ids.extend(crate::wiki::referenced_file_ids(&conn));
             ids
         };
 

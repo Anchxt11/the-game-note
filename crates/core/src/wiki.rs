@@ -1341,3 +1341,34 @@ mod tests {
         assert_eq!(m[0].snippet, "Link Ore now");
     }
 }
+
+/// File-store ids that wiki entries point at: cover images (`entries.image_ref`) and
+/// image properties, both written as `"file:<file_id>"`. File sync uses this so the
+/// pictures travel with the entries.
+pub fn referenced_file_ids(conn: &rusqlite::Connection) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |s: &str| {
+        if let Some(id) = s.strip_prefix("file:") {
+            if crate::storage::is_valid_file_id(id) {
+                out.push(id.to_string());
+            }
+        }
+    };
+    if let Ok(mut stmt) = conn.prepare("SELECT image_ref FROM entries WHERE image_ref LIKE 'file:%'") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for r in rows.flatten() {
+                push(&r);
+            }
+        }
+    }
+    if let Ok(mut stmt) = conn.prepare("SELECT value FROM entry_values WHERE value LIKE '\"file:%'") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for r in rows.flatten() {
+                if let Ok(serde_json::Value::String(v)) = serde_json::from_str::<serde_json::Value>(&r) {
+                    push(&v);
+                }
+            }
+        }
+    }
+    out
+}

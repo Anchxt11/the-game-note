@@ -5,6 +5,7 @@ import { useSim } from '../sim/SimContext';
 import { useWiki } from './WikiContext';
 import type { EntryCardContent } from './types';
 import { WikiIcon, displayValue } from './wikiUtils';
+import { useImageRef } from './ImagePicker';
 
 interface Props {
   el: Element;
@@ -32,6 +33,8 @@ export const EntryCard: React.FC<Props> = ({ el, isEditing, onSetEditingElement 
     }
   }, [isEditing, entryId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const cover = useImageRef(data?.entry.image_ref);
+
   if (!data) {
     return (
       <div className="gn-entry-card missing">
@@ -54,10 +57,17 @@ export const EntryCard: React.FC<Props> = ({ el, isEditing, onSetEditingElement 
   const fromOtherGame = wiki.gameBoardId && entry.game_board_id !== wiki.gameBoardId && entry.game_board_id !== wiki.sharedBoardId;
 
   return (
+    <div className="gn-entry-card-wrap" onDoubleClick={(e) => { e.stopPropagation(); wiki.openEntry(entry.id); }}>
+    {entry.image_ref && (
+      <div className="gn-entry-card-cover">
+        {cover.src && !cover.error
+          ? <img src={cover.src} alt="" draggable={false} />
+          : <span>{cover.loading ? 'Loading image…' : 'Image unavailable'}</span>}
+      </div>
+    )}
     <div
       className="gn-entry-card"
       style={{ ['--gn-entry-color' as any]: color }}
-      onDoubleClick={(e) => { e.stopPropagation(); wiki.openEntry(entry.id); }}
     >
       <div className="gn-entry-card-kicker">
         <span className="gn-entry-badge"><WikiIcon name={entry.icon || type?.icon || parent?.icon} size={12} color="#fff" /></span>
@@ -75,6 +85,7 @@ export const EntryCard: React.FC<Props> = ({ el, isEditing, onSetEditingElement 
           ))}
         </div>
       )}
+    </div>
     </div>
   );
 };
