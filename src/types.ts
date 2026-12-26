@@ -23,7 +23,9 @@ export type ElementType =
   | 'curve'
   | 'collection'
   | 'record'
-  | 'entry';
+  | 'entry'
+  | 'drawing'
+  | 'sketch';
 
 export type CardColorTint =
   | 'charcoal'
@@ -110,7 +112,6 @@ export type ToolType =
   | 'line'
   | 'draw' 
   | 'upload'
-  | 'sketch'
   | 'color'
   | 'document'
   | 'audio'

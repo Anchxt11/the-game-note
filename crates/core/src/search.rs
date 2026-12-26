@@ -140,7 +140,7 @@ impl Database {
             // Cards with text. Entry cards are found through their entry.
             let mut stmt = tx.prepare(
                 "SELECT id, board_id, element_type, content FROM elements
-                 WHERE archived_at IS NULL AND element_type NOT IN ('entry', 'line', 'nested_board')
+                 WHERE archived_at IS NULL AND element_type NOT IN ('entry', 'line', 'nested_board', 'drawing', 'sketch')
                    AND board_id IN (SELECT id FROM boards WHERE archived_at IS NULL)",
             )?;
             let rows = stmt.query_map([], |r| {

@@ -43,6 +43,8 @@ import {
   RefreshCw,
   Variable as VariableIcon,
   Spline,
+  PenTool,
+  Edit3,
   Database,
 } from 'lucide-react';
 import { SyncStatusIndicator } from './SyncStatusIndicator';
@@ -304,6 +306,8 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
     { tool: 'image', label: 'Image', icon: <Camera size={20} /> },
     { tool: 'table', label: 'Table', icon: <TableIcon size={20} /> },
     { tool: 'line', label: 'Line', icon: <Minus size={20} /> },
+    { tool: 'draw', label: 'Draw', icon: <PenTool size={20} /> },
+    { tool: 'sketch', label: 'Sketch', icon: <Edit3 size={20} /> },
     { tool: 'variable', label: 'Variable', icon: <VariableIcon size={20} /> },
     { tool: 'curve', label: 'Curve', icon: <Spline size={20} /> },
     { tool: 'collection', label: 'Collection', icon: <Database size={20} /> },

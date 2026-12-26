@@ -8,6 +8,9 @@ import { CurveCard } from './sim/CurveCard';
 import { CollectionCard } from './sim/CollectionCard';
 import { RecordCard } from './sim/RecordCard';
 import { EntryCard } from '../wiki/EntryCard';
+import { StrokeCard } from '../draw/StrokeCards';
+import { EditorViewport, StrokeEditor } from '../draw/StrokeEditor';
+import { Stroke, boxOf, decodeStrokes, isStrokeCard } from '../draw/strokes';
 import { useSim } from '../sim/SimContext';
 import { interpolateHtml, interpolateText } from '../sim/interpolate';
 import { decorateMentions, linkUnlinkedMention } from '../wiki/mentionUtils';
@@ -938,6 +941,7 @@ export const TOOL_LABELS: Record<string, string> = {
   table: 'Table',
   image: 'Image',
   heading: 'Heading',
+  draw: 'Drawing',
   sketch: 'Sketch',
   color: 'Color',
   document: 'Document',
@@ -950,6 +954,11 @@ export const TOOL_LABELS: Record<string, string> = {
   record: 'Record',
   entry: 'Wiki entry',
 };
+
+/** The Draw overlay is open: on a new drawing, or on the one it edits. */
+export interface DrawingSession {
+  element: Element | null;
+}
 
 export interface CanvasProps {
   elements: Element[];
@@ -1002,6 +1011,9 @@ export interface CanvasProps {
   onTwoFingerTap?: (canvasX: number, canvasY: number, clientX?: number, clientY?: number, targetEl?: Element | null) => void;
   onUploadImageForElement?: (elementId: string, dataUrl: string) => void;
   onMinScaleChange?: (minScale: number) => void;
+  drawing?: DrawingSession | null;
+  onSaveDrawing?: (base: Stroke[], strokes: Stroke[]) => void;
+  onCloseDrawing?: () => void;
 }
 
 function getBoardBadgeStyle(title: string = '', customIcon?: string, isLocked: boolean = false) {
@@ -1252,6 +1264,9 @@ export const Canvas: React.FC<CanvasProps> = ({
   onTwoFingerTap,
   onUploadImageForElement,
   onMinScaleChange,
+  drawing = null,
+  onSaveDrawing = () => {},
+  onCloseDrawing = () => {},
 }) => {
   const { registry: simRegistry } = useSim();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1408,7 +1423,10 @@ export const Canvas: React.FC<CanvasProps> = ({
     }, 1000);
   }, []);
 
+  /** Told about every pan and zoom step, so the Draw overlay moves with the canvas. */
+  const viewListenersRef = useRef(new Set<() => void>());
   const writeViewToDom = useCallback((nextPan: { x: number; y: number }, nextScale: number) => {
+    viewListenersRef.current.forEach((notify) => notify());
     if (planeRef.current) {
       planeRef.current.style.transform = `translate(${nextPan.x}px, ${nextPan.y}px) scale(${nextScale})`;
     }
@@ -2637,6 +2655,54 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   };
 
+  // The Draw overlay works in the drawing's own stroke space, placed exactly over its card.
+  // Fixed when the overlay opens: a sync moving the card must not shift it under the pen.
+  const drawingSetup = useMemo(() => {
+    if (!drawing) return null;
+    const el = drawing.element;
+    let origin = { x: 0, y: 0 };
+    let k = 1; // canvas units per stroke unit
+    if (el) {
+      const box = boxOf(el);
+      let at = { x: el.x, y: el.y };
+      let width = el.width;
+      if (el.style?.parent_column_id || el.style?.is_unsorted) {
+        // Laid out by its column or the drawer, so its own position means nothing.
+        const rect = document.getElementById(`milanote-el-${el.id}`)?.getBoundingClientRect();
+        if (rect && rect.width > 0) {
+          at = screenToCanvas(rect.left, rect.top);
+          width = rect.width / scaleRef.current;
+        }
+      }
+      k = width / box.w;
+      origin = { x: at.x - box.x * k, y: at.y - box.y * k };
+    }
+    const viewport: EditorViewport = {
+      get: () => {
+        const at = canvasToScreen(origin.x, origin.y);
+        return { x: at.x, y: at.y, scale: scaleRef.current * k };
+      },
+      subscribe: (onChange) => {
+        viewListenersRef.current.add(onChange);
+        return () => { viewListenersRef.current.delete(onChange); };
+      },
+      panBy: (dx, dy) => {
+        applyLiveView(clampPan(panRef.current.x + dx, panRef.current.y + dy, scaleRef.current, false), scaleRef.current);
+        scheduleLiveCommit();
+      },
+      zoomBy: (factor, clientX, clientY) => {
+        if (!containerRef.current) return;
+        const rect = containerRef.current.getBoundingClientRect();
+        const next = Math.min(MAX_SCALE, Math.max(minScaleRef.current, scaleRef.current * factor));
+        applyLiveView(computeZoomPan(next, { x: clientX - rect.left, y: clientY - rect.top }, panRef.current, scaleRef.current), next);
+        scheduleLiveCommit();
+        triggerZoomOsd(next);
+      },
+      wheel: (e) => handleWheelRef.current(e),
+    };
+    return { strokes: decodeStrokes(el?.content?.strokes), viewport, unit: 1 / k };
+  }, [drawing, applyLiveView, canvasToScreen, clampPan, computeZoomPan, scheduleLiveCommit, screenToCanvas, triggerZoomOsd]);
+
   const columns = useMemo(() => elements.filter((el) => el.element_type === 'column' && !el.style?.parent_column_id), [elements]);
   const rootElements = useMemo(() => elements.filter((el) => el.element_type !== 'column' && el.element_type !== 'line' && (!el.style?.parent_column_id || (el.element_type === 'comment' && Boolean(el.content?.is_pinned)))), [elements]);
   const lineElements = useMemo(() => {
@@ -2913,7 +2979,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             elDiv.style.transform = colTransform;
             if (elDiv.classList.contains('column-board-row')) {
               elDiv.style.width = '240px';
-            } else if (item.elementType === 'image') {
+            } else if (item.elementType === 'image' || isStrokeCard(item.elementType)) {
               elDiv.style.width = `${item.origWidth || 340}px`;
               elDiv.style.height = `${item.origHeight || 220}px`;
             }
@@ -3495,6 +3561,12 @@ export const Canvas: React.FC<CanvasProps> = ({
         } else if (item.elementType === 'image') {
           const aspectRatio = (item as any).imageAspect || ((item.origWidth && item.origHeight && item.origHeight > 0) ? (item.origWidth / item.origHeight) : (340 / 220));
           newHeight = Math.max(Math.round(newWidth / aspectRatio), 40);
+        } else if (isStrokeCard(item.elementType)) {
+          // Scale the strokes evenly. Small scribbles may stay small, unlike other cards.
+          const smallest = Math.min(1, 24 / Math.max(item.origWidth, item.origHeight));
+          const k = Math.max(smallest, (item.origWidth + dx) / item.origWidth, (item.origHeight + dy) / item.origHeight);
+          newWidth = item.origWidth * k;
+          newHeight = item.origHeight * k;
         }
 
         newWidth = Math.round(newWidth);
@@ -3839,7 +3911,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             if (styleChanged) {
               onStyleChange(itemEl.id, { ...(itemEl.style || {}), parent_column_id: dragOverColumnId, column_order: idx });
             }
-            if (itemEl.element_type === 'image' && itemEl.style?.parent_column_id !== dragOverColumnId) {
+            if ((itemEl.element_type === 'image' || isStrokeCard(itemEl.element_type)) && itemEl.style?.parent_column_id !== dragOverColumnId) {
               const aspect = (itemEl.width && itemEl.height && itemEl.height > 0) ? (itemEl.width / itemEl.height) : (340 / 220);
               const scaledHeight = Math.round(targetInnerWidth / aspect);
               updates.push({ id: itemEl.id, x: itemEl.x, y: itemEl.y, width: targetInnerWidth, height: scaledHeight, z_index: itemEl.z_index || 10 });
@@ -3892,6 +3964,9 @@ export const Canvas: React.FC<CanvasProps> = ({
         } else if (item.elementType === 'image') {
           const aspect = (item as any).imageAspect || ((item.origWidth && item.origHeight && item.origHeight > 0) ? (item.origWidth / item.origHeight) : (340 / 220));
           newHeight = Math.max(Math.round(newWidth / aspect), 40);
+        } else if (isStrokeCard(item.elementType)) {
+          newWidth = dragRef.current.liveWidth ?? item.origWidth;
+          newHeight = dragRef.current.liveHeight ?? item.origHeight;
         }
 
         const updates: ElementPositionUpdate[] = [{ id: item.id, x: item.origX, y: item.origY, width: newWidth, height: newHeight, z_index: item.zIndex }];
@@ -3908,7 +3983,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           const childElements = elements.filter(c => c.style?.parent_column_id === item.id);
           const newInnerWidth = Math.max(newWidth - 24, 200);
           childElements.forEach(child => {
-            if (child.element_type === 'image') {
+            if (child.element_type === 'image' || isStrokeCard(child.element_type)) {
               const childAspect = (child.width && child.height && child.height > 0) ? (child.width / child.height) : (340 / 220);
               const scaledHeight = Math.round(newInnerWidth / childAspect);
               updates.push({ id: child.id, x: child.x, y: child.y, width: newInnerWidth, height: scaledHeight, z_index: child.z_index || 10 });
@@ -3934,7 +4009,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         const item = dragGroup[0];
         const el = elements.find((x) => x.id === item.id);
         const isBoard = el?.element_type === 'nested_board';
-        const isImage = el?.element_type === 'image';
+        const isImage = el?.element_type === 'image' || isStrokeCard(el?.element_type);
         const targetWidth = isBoard ? 80 : (isImage ? (el?.width || 340) : 340);
         const targetHeight = isBoard ? 100 : (isImage ? (el?.height || 220) : 60);
         
@@ -4709,6 +4784,9 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
     if (el.element_type === 'record') {
       return <RecordCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
+    }
+    if (isStrokeCard(el.element_type)) {
+      return <StrokeCard el={el} inColumn={inColumn} />;
     }
     if (el.element_type === 'entry') {
       return <EntryCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
@@ -5852,11 +5930,67 @@ export const Canvas: React.FC<CanvasProps> = ({
               ? `translate(${Math.round(posX)}px, ${Math.round(posY)}px) scale(1.02) rotate(${tiltDeg}deg)`
               : `translate(${Math.round(posX)}px, ${Math.round(posY)}px)`)
           : `translate(${Math.round(el.x)}px, ${Math.round(el.y)}px)`);
-    return (
+    const beingDrawn = drawing?.element?.id === el.id;
+    const pointerHandlers = {
+      onPointerDown: (e: React.PointerEvent) => {
+        if (customMouseDown) {
+          customMouseDown(e as any, el);
+        } else {
+          handleElementMouseDown(e, el, false, undefined, inColumn);
+        }
+      },
+      onMouseDown: (e: React.MouseEvent) => {
+        if (customMouseDown) {
+          customMouseDown(e, el);
+        } else {
+          handleElementMouseDown(e, el, false, undefined, inColumn);
+        }
+      },
+      onDoubleClick: (e: React.MouseEvent) => {
+        e.stopPropagation();
+        lastDoubleClickTimeRef.current = Date.now();
+        onSetEditingElement(el.id);
+      },
+      onClick: (e: React.MouseEvent) => {
+        e.stopPropagation();
+        if (Date.now() - lastPinchEndTimeRef.current < 300) return;
+        if (dragOccurredRef.current) {
+          dragOccurredRef.current = false;
+          return;
+        }
+        if (e.ctrlKey || e.metaKey || isSpacePressedRef.current) return;
+        const now = Date.now();
+        const isDoubleTapOnEl = Boolean(
+          lastElementTapRef.current &&
+          lastElementTapRef.current.id === el.id &&
+          (now - lastElementTapRef.current.time < 380) &&
+          (Math.hypot(e.clientX - lastElementTapRef.current.x, e.clientY - lastElementTapRef.current.y) < 35)
+        );
+        lastElementTapRef.current = { id: el.id, time: now, x: e.clientX, y: e.clientY };
+        if (isDoubleTapOnEl) {
+          lastDoubleClickTimeRef.current = now;
+          if (!isEditing) {
+            onSetEditingElement(el.id);
+          }
+          return;
+        }
+        if (selectedElementId !== el.id || selectedIds.length > 1) {
+          onSelectElement(el.id);
+          if (onMultiSelect) onMultiSelect([el.id]);
+        }
+      },
+      onContextMenu: (e: React.MouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isTouchHoldContextMenu(e)) return;
+        onContextMenu(e, el);
+      },
+    };
+    const card = (
       <div
         key={el.id}
         id={`milanote-el-${el.id}`}
-        className={`milanote-card ${isSelected ? 'selected' : ''} ${isEditing ? 'editing' : ''} ${isDragging ? 'dragging' : ''} ${inColumn ? 'column-inner-card' : ''} ${el.element_type === 'note' ? 'note-card-wrapper' : ''} ${el.element_type === 'task_list' ? 'task-list-card-wrapper' : ''} ${el.element_type === 'image' ? 'image-card-wrapper' : ''} ${el.element_type === 'image' && el.style?.is_transparent ? 'image-transparent' : ''} ${el.element_type === 'link' ? 'link-card-wrapper' : ''} ${el.element_type === 'link' && !Boolean(el.content?.url && el.content.url.trim().length > 0) ? 'link-empty-wrapper' : ''} ${el.element_type === 'table' ? 'table-card-wrapper' : ''} ${isComment ? 'comment-card-wrapper' : ''} ${isSimCard ? `sim-card-wrapper sim-${el.element_type}-wrapper` : ''} ${dragOverTaskListId === el.id ? 'task-list-merge-target' : ''}`}
+        className={`milanote-card ${isSelected ? 'selected' : ''} ${isEditing ? 'editing' : ''} ${isDragging ? 'dragging' : ''} ${inColumn ? 'column-inner-card' : ''} ${el.element_type === 'note' ? 'note-card-wrapper' : ''} ${el.element_type === 'task_list' ? 'task-list-card-wrapper' : ''} ${el.element_type === 'image' ? 'image-card-wrapper' : ''} ${el.element_type === 'image' && el.style?.is_transparent ? 'image-transparent' : ''} ${el.element_type === 'link' ? 'link-card-wrapper' : ''} ${el.element_type === 'link' && !Boolean(el.content?.url && el.content.url.trim().length > 0) ? 'link-empty-wrapper' : ''} ${el.element_type === 'table' ? 'table-card-wrapper' : ''} ${isComment ? 'comment-card-wrapper' : ''} ${isStrokeCard(el.element_type) ? `${el.element_type}-card-wrapper` : ''} ${isSimCard ? `sim-card-wrapper sim-${el.element_type}-wrapper` : ''} ${dragOverTaskListId === el.id ? 'task-list-merge-target' : ''}`}
         style={inColumn ? {
           backgroundColor: customBg || undefined,
           color: useDarkText ? '#2d3340' : undefined,
@@ -5873,60 +6007,9 @@ export const Canvas: React.FC<CanvasProps> = ({
           backgroundColor: customBg || undefined,
           color: useDarkText ? '#2d3340' : undefined,
           opacity: 1,
+          visibility: beingDrawn ? 'hidden' : undefined,
         }}
-          onPointerDown={(e) => {
-            if (customMouseDown) {
-              customMouseDown(e as any, el);
-            } else {
-              handleElementMouseDown(e, el, false, undefined, inColumn);
-            }
-          }}
-          onMouseDown={(e) => {
-            if (customMouseDown) {
-              customMouseDown(e, el);
-            } else {
-              handleElementMouseDown(e, el, false, undefined, inColumn);
-            }
-          }}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            lastDoubleClickTimeRef.current = Date.now();
-            onSetEditingElement(el.id);
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (Date.now() - lastPinchEndTimeRef.current < 300) return;
-            if (dragOccurredRef.current) {
-              dragOccurredRef.current = false;
-              return;
-            }
-            if (e.ctrlKey || e.metaKey || isSpacePressedRef.current) return;
-            const now = Date.now();
-            const isDoubleTapOnEl = Boolean(
-              lastElementTapRef.current &&
-              lastElementTapRef.current.id === el.id &&
-              (now - lastElementTapRef.current.time < 380) &&
-              (Math.hypot(e.clientX - lastElementTapRef.current.x, e.clientY - lastElementTapRef.current.y) < 35)
-            );
-            lastElementTapRef.current = { id: el.id, time: now, x: e.clientX, y: e.clientY };
-            if (isDoubleTapOnEl) {
-              lastDoubleClickTimeRef.current = now;
-              if (!isEditing) {
-                onSetEditingElement(el.id);
-              }
-              return;
-            }
-            if (selectedElementId !== el.id || selectedIds.length > 1) {
-              onSelectElement(el.id);
-              if (onMultiSelect) onMultiSelect([el.id]);
-            }
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (isTouchHoldContextMenu(e)) return;
-            onContextMenu(e, el);
-          }}
+        {...pointerHandlers}
         >
           {Boolean(topStrip) && !isComment && (
             <div className="note-top-strip-bar" style={{ backgroundColor: topStrip }} />
@@ -5972,6 +6055,17 @@ export const Canvas: React.FC<CanvasProps> = ({
           )}
         </div>
     );
+    if (el.element_type !== 'drawing' || inColumn) return card;
+    return (
+      <React.Fragment key={el.id}>
+        <div
+          className="drawing-hit-area"
+          style={{ transform: `translate(${Math.round(el.x)}px, ${Math.round(el.y)}px)`, width: liveW, height: liveH }}
+          {...pointerHandlers}
+        />
+        {card}
+      </React.Fragment>
+    );
   };
 
   const selectionRect = selectionBox && (Math.abs(selectionBox.currentX - selectionBox.startX) > 2 || Math.abs(selectionBox.currentY - selectionBox.startY) > 2) ? {
@@ -5984,6 +6078,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   const gridStyle = getGridStyle(pan.x, pan.y, scale, minScaleRef.current);
 
   return (
+    <>
     <div
       ref={containerRef}
       className={`canvas-viewport ${isSpacePressed ? 'space-pressed' : ''} ${isPanning ? 'is-panning' : ''}`}
@@ -6542,5 +6637,15 @@ export const Canvas: React.FC<CanvasProps> = ({
       )}
 
     </div>
+    {drawing && drawingSetup && (
+      <StrokeEditor
+        strokes={drawingSetup.strokes}
+        viewport={drawingSetup.viewport}
+        unit={drawingSetup.unit}
+        onSave={(strokes) => onSaveDrawing(drawingSetup.strokes, strokes)}
+        onClose={onCloseDrawing}
+      />
+    )}
+    </>
   );
 };

@@ -284,3 +284,40 @@ fn test_design_data_types_round_trip_and_cross_board_query() {
 
     assert!(db.get_elements_by_types(&[]).unwrap().is_empty());
 }
+
+#[test]
+fn test_stroke_cards_round_trip_and_stay_out_of_search() {
+    let db = Database::open_in_memory().expect("Failed to create in-memory db");
+    let board = Board {
+        id: Uuid::new_v4(),
+        parent_board_id: None,
+        title: "Level ideas".to_string(),
+        color_theme: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    db.create_board(&board).unwrap();
+    let content = json!({"box": [0, 0, 40, 40], "strokes": [{"id": "zebrastroke", "c": "#f5f5f5", "w": 4, "p": [100, 100, 5, -3]}]});
+    for element_type in [ElementType::Drawing, ElementType::Sketch] {
+        let el = Element {
+            id: Uuid::new_v4(),
+            board_id: board.id,
+            element_type,
+            x: 0.0,
+            y: 0.0,
+            width: 40.0,
+            height: 40.0,
+            z_index: 1,
+            content: content.clone(),
+            style: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        db.create_element(&el).unwrap();
+        let read = db.get_element(&el.id).unwrap();
+        assert_eq!(read.element_type, element_type, "not turned into a note");
+        assert_eq!(read.content, content);
+    }
+    let hits = db.search_all("zebrastroke", 10).unwrap();
+    assert!(hits.is_empty(), "stroke ids and colours are not searchable text");
+}
