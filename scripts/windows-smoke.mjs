@@ -108,8 +108,10 @@ try {
   // Where the page sits on the screen, measured from a real mouse move.
   const offset = page.evaluate(() => new Promise((r) =>
     window.addEventListener('mousemove', (e) => r({ x: e.screenX - e.clientX, y: e.screenY - e.clientY, scale: devicePixelRatio }), { once: true })));
+  await sleep(500); // powershell() blocks this process, so let the listener reach the page first
   powershell(`${NATIVE} foreach ($x in 400, 420, 440) { [W.N]::SetCursorPos($x, 400) | Out-Null; [W.N]::mouse_event(1, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150 }`);
   const { x: ox, y: oy, scale } = await offset;
+  console.log(`window at ${ox},${oy}, scale ${scale}, page ${await page.evaluate(() => `${innerWidth}x${innerHeight}`)}`);
   const onScreen = (x, y) => ({ x: Math.round((x + ox) * scale), y: Math.round((y + oy) * scale) });
 
   const count = async () => (await invoke(page, 'get_elements_by_types', { types: ['note'] })).length;
