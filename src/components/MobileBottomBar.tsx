@@ -99,6 +99,8 @@ interface MobileBottomBarProps {
   onDeselectTableCells?: () => void;
   onUploadImageForElement?: (elementId: string, dataUrl: string) => void;
   onOpenSyncSettings?: () => void;
+  /** Goes back to the opening screen, to pick another board or log out. */
+  onLeaveBoard: () => void;
   isRootBoard?: boolean;
 }
 
@@ -165,6 +167,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   onDeselectTableCells,
   onUploadImageForElement,
   onOpenSyncSettings,
+  onLeaveBoard,
   isRootBoard,
 }) => {
   const isRoot = isRootBoard ?? (currentBoardId === 'root-board');
@@ -2088,6 +2091,11 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
             <div className="mobile-system-divider" />
 
             <div className="mobile-system-group right">
+              <button className="mobile-system-btn" onClick={onLeaveBoard} title="All boards and account">
+                <LayoutGrid size={21} />
+                <span>Boards</span>
+              </button>
+
               <button
                 className="mobile-system-btn"
                 onClick={() => {
@@ -2118,7 +2126,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                   onOpenSyncSettings?.();
                   setActiveMenu('default');
                 }}
-                title="Sync & Pairing"
+                title="Sync"
               >
                 <RefreshCw size={21} />
                 <span>Sync</span>

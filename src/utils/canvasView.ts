@@ -1,4 +1,5 @@
 import { Element } from '../types';
+import { spaceStorage } from '../services/session';
 
 // Where the user is looking on a board. Remembered per board, on this device only: a
 // phone and a laptop looking at the same board want different views, so it never syncs.
@@ -24,7 +25,7 @@ const viewKey = (boardId: string) => `gn_view_${boardId}`;
 export function saveView(boardId: string, view: View, viewport: Size) {
   if (!viewport.width || !viewport.height) return;
   try {
-    localStorage.setItem(viewKey(boardId), JSON.stringify({
+    spaceStorage.setItem(viewKey(boardId), JSON.stringify({
       x: (viewport.width / 2 - view.pan.x) / view.scale,
       y: (viewport.height / 2 - view.pan.y) / view.scale,
       scale: view.scale,
@@ -34,7 +35,7 @@ export function saveView(boardId: string, view: View, viewport: Size) {
 
 export function loadView(boardId: string, viewport: Size): View | null {
   try {
-    const v = JSON.parse(localStorage.getItem(viewKey(boardId)) || 'null');
+    const v = JSON.parse(spaceStorage.getItem(viewKey(boardId)) || 'null');
     if (!v || ![v.x, v.y, v.scale].every(Number.isFinite) || v.scale <= 0) return null;
     return {
       scale: v.scale,

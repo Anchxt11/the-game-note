@@ -17,8 +17,10 @@ import { ContextMenu } from './components/ContextMenu';
 import { MobileBottomBar } from './components/MobileBottomBar';
 import { SyncStatusIndicator } from './components/SyncStatusIndicator';
 import { SyncSettingsModal } from './components/SyncSettingsModal';
+import { ShareDialog } from './components/ShareDialog';
 import { isPhoneScreen, isTouchPrimary, isTablet, isAndroid, isAndroidTablet, getDeviceCategory } from './utils/platform';
 import { ipcService, syncService, resolveBoardId, CANONICAL_ROOT_BOARD_ID, hasRecentLocalWrites } from './services/ipc';
+import { currentSpace, leaveBoard, sessionApi, spaceStorage } from './services/session';
 import { imageCache } from './services/imageCache';
 import { getBoardThemeForTitle } from './utils/boardIconUtils';
 import { getConnectedLinesToDelete, pruneOrphanedLines } from './utils/lineUtils';
@@ -37,7 +39,8 @@ import {
   ChevronLeft,
   UserPlus,
   Minimize2,
-  ArrowLeft
+  ArrowLeft,
+  LayoutGrid
 } from 'lucide-react';
 import { SimProvider, useSimData, withUniqueSimName } from './sim/SimContext';
 import { SimRegistry, EMPTY_REGISTRY } from './sim/registry';
@@ -63,6 +66,37 @@ const OpenSketch: React.FC<{ element: Element; onSave: (base: Stroke[], strokes:
   return <Sketchpad strokes={base} page={page} unit={1.5} onSave={(strokes) => onSave(base, strokes)} onClose={onClose} />;
 };
 
+const CLIPBOARD_KEY = 'milanote_clipboard';
+const CLIPBOARD_SPACE_KEY = 'gn_clipboard_space';
+
+/** The clipboard outlives the board it was filled on, so cards can be pasted into another one. */
+const rememberClipboard = (copies: Element[]) => {
+  try {
+    localStorage.setItem(CLIPBOARD_KEY, JSON.stringify(copies));
+    localStorage.setItem(CLIPBOARD_SPACE_KEY, currentSpace()?.id || '');
+  } catch { /* storage full: pasting still works until the app closes */ }
+};
+
+/**
+ * Makes copied cards fit this board space when they come from another one. Their images are
+ * copied over. Nested boards and wiki entries are left out, because what they open isn't here.
+ */
+const adoptClipboard = async (items: Element[]): Promise<Element[]> => {
+  const from = localStorage.getItem(CLIPBOARD_SPACE_KEY);
+  if (!from || from === currentSpace()?.id) return items;
+  return Promise.all(items
+    .filter((el) => el.element_type !== 'nested_board' && el.element_type !== 'entry')
+    .map(async (el) => {
+      if (!el.content?.file_id) return el;
+      try {
+        return { ...el, content: { ...el.content, file_id: await sessionApi.copyImageFrom(from, el.content.file_id) } };
+      } catch (e) {
+        console.error('An image could not be copied from the other board:', e);
+        return el;
+      }
+    }));
+};
+
 export const App: React.FC = () => {
   const [elements, setElements] = useState<Element[]>([]);
   const [activeTool, setActiveTool] = useState<ToolType>('select');
@@ -79,6 +113,7 @@ export const App: React.FC = () => {
   const [loadedBoardId, setLoadedBoardId] = useState<string | null>(null);
   const [isUnsortedDrawerOpen, setIsUnsortedDrawerOpen] = useState(false);
   const [isSyncSettingsOpen, setIsSyncSettingsOpen] = useState(false);
+  const [isShareOpen, setIsShareOpen] = useState(false);
   const [selectedTableCells, setSelectedTableCells] = useState<{ tableId: string; cellIndices: number[] } | null>(null);
   const pendingUnsortedBoardsRef = useRef<Set<string>>(new Set());
   // Project-wide design data (variables, curves, collections); filled in by useSimData below.
@@ -102,7 +137,7 @@ export const App: React.FC = () => {
   }, []);
   const [clipboardElements, setClipboardElements] = useState<Element[]>(() => {
     try {
-      const stored = localStorage.getItem('milanote_clipboard');
+      const stored = localStorage.getItem(CLIPBOARD_KEY);
       return stored ? JSON.parse(stored) : [];
     } catch { return []; }
   });
@@ -110,7 +145,7 @@ export const App: React.FC = () => {
   // Active Board Navigation
   const [currentBoardId, setCurrentBoardId] = useState<string>(() => {
     try {
-      const stored = localStorage.getItem('milanote_current_board');
+      const stored = spaceStorage.getItem('milanote_current_board');
       if (stored && stored !== 'root-board' && stored !== '00000000-0000-0000-0000-000000000001') {
         return stored;
       }
@@ -133,7 +168,7 @@ export const App: React.FC = () => {
   wikiRef.current = wiki;
   const [boardHistory, setBoardHistory] = useState<Array<{ id: string; title: string }>>(() => {
     try {
-      const stored = localStorage.getItem('milanote_board_history');
+      const stored = spaceStorage.getItem('milanote_board_history');
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -154,11 +189,11 @@ export const App: React.FC = () => {
   });
   
   useEffect(() => {
-    localStorage.setItem('milanote_current_board', currentBoardId);
+    spaceStorage.setItem('milanote_current_board', currentBoardId);
   }, [currentBoardId]);
 
   useEffect(() => {
-    localStorage.setItem('milanote_board_history', JSON.stringify(boardHistory));
+    spaceStorage.setItem('milanote_board_history', JSON.stringify(boardHistory));
   }, [boardHistory]);
 
   useEffect(() => {
@@ -281,7 +316,7 @@ export const App: React.FC = () => {
     loadElements(currentBoardId);
     syncService.triggerSync().catch((e) => console.warn('Background sync note:', e));
     try {
-      let savedBg = localStorage.getItem(`milanote_bg_${currentBoardId}`) || 'rgb(35, 35, 35)';
+      let savedBg = spaceStorage.getItem(`milanote_bg_${currentBoardId}`) || 'rgb(35, 35, 35)';
       if (savedBg === '#1f2125') savedBg = 'rgb(35, 35, 35)';
       document.documentElement.style.setProperty('--milanote-canvas-bg', savedBg);
     } catch {}
@@ -531,7 +566,7 @@ export const App: React.FC = () => {
     if (idsToCopy.length === 0) return;
     const copies = elements.filter((el) => idsToCopy.includes(el.id)).map((el) => JSON.parse(JSON.stringify(el)));
     setClipboardElements(copies);
-    try { localStorage.setItem('milanote_clipboard', JSON.stringify(copies)); } catch {}
+    rememberClipboard(copies);
   }, [selectedIds, selectedElementId, elements, contextMenu]);
 
   const handleCut = useCallback((targetId?: string) => {
@@ -545,26 +580,27 @@ export const App: React.FC = () => {
     if (idsToCopy.length === 0) return;
     const copies = elements.filter((el) => idsToCopy.includes(el.id)).map((el) => JSON.parse(JSON.stringify(el)));
     setClipboardElements(copies);
-    try { localStorage.setItem('milanote_clipboard', JSON.stringify(copies)); } catch {}
+    rememberClipboard(copies);
 
     handleDelete(idsToCopy);
   }, [selectedIds, selectedElementId, elements, contextMenu, handleDelete]);
 
-  const handlePaste = useCallback((targetX?: number, targetY?: number) => {
-    if (!clipboardElements || clipboardElements.length === 0) return;
+  const handlePaste = useCallback(async (targetX?: number, targetY?: number) => {
+    const items = await adoptClipboard(clipboardElements);
+    if (items.length === 0) return;
     recordHistory(elements);
     
     let offsetX = 30;
     let offsetY = 30;
-    if (targetX !== undefined && targetY !== undefined && clipboardElements.length > 0) {
-      const minX = Math.min(...clipboardElements.map((el) => el.x));
-      const minY = Math.min(...clipboardElements.map((el) => el.y));
+    if (targetX !== undefined && targetY !== undefined) {
+      const minX = Math.min(...items.map((el) => el.x));
+      const minY = Math.min(...items.map((el) => el.y));
       offsetX = targetX - minX;
       offsetY = targetY - minY;
     }
 
     const takenNames = new Set<string>();
-    const newElements: Element[] = clipboardElements.map((item, idx) => {
+    const newElements: Element[] = items.map((item, idx) => {
       const newId = crypto.randomUUID();
       const copied = JSON.parse(JSON.stringify(item));
       const newEl: Element = {
@@ -596,7 +632,7 @@ export const App: React.FC = () => {
 
   const handleChangeBoardBackground = useCallback((color: string) => {
     document.documentElement.style.setProperty('--milanote-canvas-bg', color);
-    try { localStorage.setItem(`milanote_bg_${currentBoardId}`, color); } catch {}
+    try { spaceStorage.setItem(`milanote_bg_${currentBoardId}`, color); } catch {}
   }, [currentBoardId]);
 
   // GUARANTEED BACKSPACE & DELETE KEY DELETION + UNDO/REDO KEYBOARD SHORTCUTS
@@ -1861,6 +1897,10 @@ export const App: React.FC = () => {
               <div className={`home-circle-logo ${dragHoverBoardId === 'root-board' ? 'drag-hover-highlight' : ''}`} title="Home" data-board-id="root-board" onClick={() => handleBreadcrumbClick(0)}>
                 <span>M</span>
               </div>
+              <button className="gn-space-switch" title="All boards and account" onClick={() => leaveBoard()}>
+                <LayoutGrid size={14} />
+                <span>{currentSpace()?.name}</span>
+              </button>
 
               {/* Mobile back navigation button */}
               {boardHistory.length > 1 && (
@@ -2002,7 +2042,7 @@ export const App: React.FC = () => {
               </div>
 
               <div className="secondary-topbar-right">
-                <button className="secondary-topbar-btn share-btn">
+                <button className="secondary-topbar-btn share-btn" onClick={() => setIsShareOpen(true)}>
                   <span className="share-icon-circle"><Users size={12} /></span>
                   Share
                 </button>
@@ -2499,16 +2539,7 @@ export const App: React.FC = () => {
           <button
             className="mobile-board-share-btn"
             title="Share board"
-            onClick={() => {
-              if (typeof navigator !== 'undefined' && 'share' in navigator) {
-                try {
-                  navigator.share({
-                    title: boardHistory[boardHistory.length - 1]?.title || 'Board',
-                    url: window.location.href,
-                  }).catch(() => {});
-                } catch (_) {}
-              }
-            }}
+            onClick={() => setIsShareOpen(true)}
           >
             <UserPlus size={18} strokeWidth={2} />
           </button>
@@ -2531,6 +2562,7 @@ export const App: React.FC = () => {
         onRedo={handleRedo}
         onOpenSearch={() => wiki.setPaletteOpen(true)}
         onOpenWiki={() => wiki.setSidebarOpen(true)}
+        onLeaveBoard={() => leaveBoard()}
         onOpenElement={(id) => {
           const el = elements.find((x) => x.id === id);
           if (el?.element_type === 'entry') wiki.openEntry(el.content?.entry_id ?? null);
@@ -2624,12 +2656,15 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Sync Settings & Pairing Modal (Phase 5) */}
+      {/* Sync settings and sharing */}
       <SyncSettingsModal
         isOpen={isSyncSettingsOpen}
         onClose={() => setIsSyncSettingsOpen(false)}
         onSyncApplied={refreshCurrentBoardElements}
+        onShare={() => setIsShareOpen(true)}
+        isShareOpen={isShareOpen}
       />
+      {isShareOpen && <ShareDialog onClose={() => setIsShareOpen(false)} />}
       <WikiSidebar
         onPlaceEntries={handlePlaceEntries}
         onDropEntry={(entryId, clientX, clientY) => {

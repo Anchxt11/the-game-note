@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Element } from '../types';
+import { useCommentAuthor } from '../utils/commentAuthor';
+import { CommentAvatar } from './CommentAvatar';
 
 interface CommentCardProps {
   el: Element;
@@ -28,6 +30,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const messages = Array.isArray(el.content?.messages) ? el.content.messages : [];
+  const me = useCommentAuthor(messages.length, draft !== '');
   const isPinned = Boolean(el.content?.is_pinned) && !el.style?.is_unsorted;
   const showInputBox = messages.length === 0 || isReplying;
 
@@ -141,7 +144,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
     if (!draft.trim()) return;
     const newMsg = {
       id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      author: 'A',
+      ...me,
       text: draft.trim(),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
@@ -175,9 +178,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
     <div className="comment-messages-list">
       {messages.map((msg: any) => (
         <div key={msg.id} className="comment-message-item">
-          <div className="comment-avatar-circle" style={{ width: 28, height: 28, fontSize: 13 }}>
-            {msg.author || 'A'}
-          </div>
+          <CommentAvatar author={msg} small />
           <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', flexGrow: 1 }}>
             {editingMsgId === msg.id ? (
               <div className="comment-edit-row">
@@ -206,6 +207,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
               </div>
             ) : (
               <>
+                {msg.author_name && <span className="comment-author-name">{msg.author_name}</span>}
                 <div className="comment-message-bubble">
                   {msg.text}
                 </div>
@@ -248,7 +250,7 @@ export const CommentCard: React.FC<CommentCardProps> = ({
 
   const renderInputRow = () => (
     <div className="comment-input-row">
-      <div className="comment-avatar-circle">A</div>
+      <CommentAvatar author={me} />
       <div className="comment-input-box-container">
         <input
           ref={inputRef}

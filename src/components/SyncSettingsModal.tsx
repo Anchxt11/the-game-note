@@ -22,7 +22,7 @@ import {
   DatabaseBackup,
 } from 'lucide-react';
 import { syncService, ipcService, SyncConfig, PeerConfig, SyncStatus, BackupInfo } from '../services/ipc';
-import { PairingDialog } from './PairingDialog';
+import { currentSpace } from '../services/session';
 import { isPhoneScreen } from '../utils/platform';
 import { SyncPortal, SyncSwitch, useEscapeKey, formatLastSynced, getSyncNotice } from './sync/SyncUi';
 
@@ -30,14 +30,15 @@ interface SyncSettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSyncApplied?: () => void;
+  onShare: () => void;
+  isShareOpen: boolean;
 }
 
-export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, onClose, onSyncApplied }) => {
+export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, onClose, onSyncApplied, onShare, isShareOpen }) => {
   const [config, setConfig] = useState<SyncConfig | null>(null);
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [isPairingOpen, setIsPairingOpen] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   // Database Backups
@@ -91,8 +92,8 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
     if (confirmRestoreTimerRef.current) clearTimeout(confirmRestoreTimerRef.current);
   }, []);
 
-  // Escape closes the modal (the pairing dialog handles its own Escape while open).
-  useEscapeKey(isOpen && !isPairingOpen, onClose);
+  // Escape closes the modal (the share dialog handles its own Escape while open).
+  useEscapeKey(isOpen && !isShareOpen, onClose);
 
   const loadData = async () => {
     setLoading(true);
@@ -294,6 +295,8 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
     ? 'Connected over Wi-Fi'
     : 'Ready to sync';
 
+  const space = currentSpace();
+  const isOwner = space?.kind === 'own';
   const ThisDeviceIcon = config?.role === 'hub' ? Laptop : isMobile ? Smartphone : Tablet;
 
   return (
@@ -311,7 +314,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
           <div className="gn-sync-modal-header">
             <div>
               <h2 id="gn-sync-settings-title" className="gn-sync-modal-title">Sync &amp; Devices</h2>
-              <div className="gn-sync-modal-subtitle">Keep your boards in step across your devices</div>
+              <div className="gn-sync-modal-subtitle">These settings are for {space?.name || 'this board'}</div>
             </div>
             <button type="button" className="gn-sync-icon-btn" onClick={onClose} aria-label="Close">
               <X size={18} />
@@ -367,20 +370,24 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
                 )}
 
                 {/* 2. Devices */}
-                <div className="gn-sync-group-label">Devices</div>
+                <div className="gn-sync-group-label">People and devices</div>
                 <div className="gn-sync-section">
                   <div className="gn-sync-section-head">
                     <div className="gn-sync-section-label">
                       <div className="gn-sync-section-icon accent"><QrCode size={15} /></div>
                       <div>
-                        <div className="gn-sync-section-title">Your devices</div>
-                        <div className="gn-sync-section-desc">Pair a phone, tablet or computer to share all boards</div>
+                        <div className="gn-sync-section-title">{space?.name || 'This board'}</div>
+                        <div className="gn-sync-section-desc">
+                          {isOwner ? 'Invite people, or open it on your other devices' : `Shared by ${space?.owner || 'someone else'}, who can invite more people`}
+                        </div>
                       </div>
                     </div>
-                    <button type="button" className="gn-sync-btn primary small" onClick={() => setIsPairingOpen(true)}>
-                      <Plus size={14} />
-                      <span>Pair device</span>
-                    </button>
+                    {isOwner && (
+                      <button type="button" className="gn-sync-btn primary small" onClick={onShare}>
+                        <Plus size={14} />
+                        <span>Share</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="gn-sync-section-content">
@@ -441,7 +448,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
                       {/* Paired devices */}
                       {remotePeers.length === 0 ? (
                         <div className="gn-sync-empty">
-                          No other devices yet. Use <strong>Pair device</strong> to connect your phone or tablet.
+                          No other devices yet.
                         </div>
                       ) : (
                         remotePeers.map((peer) => {
@@ -478,8 +485,8 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
                                   await syncService.forgetPeer(peer.peer_id);
                                   await loadData();
                                 }}
-                                title="Unpair this device"
-                                aria-label="Unpair this device"
+                                title="Forget this device"
+                                aria-label="Forget this device"
                               >
                                 <Trash2 size={14} />
                               </button>
@@ -778,17 +785,6 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
           </div>
         </div>
       </div>
-
-      {isPairingOpen && (
-        <PairingDialog
-          isOpen={isPairingOpen}
-          onClose={() => setIsPairingOpen(false)}
-          onPairingComplete={() => {
-            setIsPairingOpen(false);
-            loadData();
-          }}
-        />
-      )}
     </SyncPortal>
   );
 };

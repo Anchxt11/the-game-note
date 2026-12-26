@@ -14,7 +14,7 @@ export const SyncPortal: React.FC<{ children: React.ReactNode }> = ({ children }
 
 /**
  * Calls `onEscape` when Escape is pressed while `active`. Only one sync surface should
- * be active at a time (e.g. the settings modal passes `false` while pairing is open).
+ * be active at a time (e.g. the settings modal passes `false` while the share dialog is open).
  */
 export const useEscapeKey = (active: boolean, onEscape: () => void) => {
   const handlerRef = useRef(onEscape);

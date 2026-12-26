@@ -911,9 +911,9 @@ select.gn-sync-select:focus {
 }
 
 .gn-sync-qr {
-  width: 196px;
-  height: 196px;
-  padding: 10px;
+  width: 264px;
+  height: 264px;
+  padding: 12px;
   background: #ffffff;
   border-radius: 8px;
   display: flex;

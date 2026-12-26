@@ -39,3 +39,6 @@ release.keystore
 milanote.db
 *.db-wal
 *.db-shm
+
+# Local Cloudflare worker state
+.wrangler/

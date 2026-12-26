@@ -11,6 +11,7 @@ pub mod crypto;
 pub mod pairing;
 pub mod backup;
 pub mod search;
+pub mod spaces;
 pub mod wiki;
 pub mod wiki_packs;
 
@@ -24,8 +25,9 @@ pub use crypto::{
     verify_token_constant_time, SyncKeys,
 };
 pub use pairing::{
-    decode_pairing_code, encode_pairing_code, export_recovery_code, generate_pairing_qr_svg,
-    generate_sync_secret, import_recovery_code, PairingPayload,
+    decode_pairing_code, decode_share_code, encode_pairing_code, encode_share_link,
+    export_recovery_code, generate_share_qr_svg, generate_sync_secret, import_recovery_code,
+    PairingPayload, ShareInvite,
 };
 pub use sync::{
     apply_changes, compress_payload, decompress_payload, get_changes_since, get_db_version,

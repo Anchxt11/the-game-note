@@ -74,6 +74,8 @@ pub struct ServerState {
     pub sync_keys: Option<Arc<SyncKeys>>,
     pub event_tx: broadcast::Sender<i64>,
     pub on_change_applied: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Closed once the server stops, which ends the event streams.
+    pub stopping: tokio::sync::watch::Receiver<()>,
 }
 
 /// Validates whether an incoming IP address belongs to loopback, RFC1918 private network,
@@ -458,15 +460,21 @@ async fn handle_events(
     }
 
     let rx = state.event_tx.subscribe();
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        match rx.recv().await {
+    let stopping = state.stopping.clone();
+    let stream = futures_util::stream::unfold((rx, stopping), |(mut rx, mut stopping)| async move {
+        // Without this an open stream would keep a stopped server running forever.
+        let received = tokio::select! {
+            r = rx.recv() => r,
+            _ = stopping.changed() => return None,
+        };
+        match received {
             Ok(version) => {
                 let event = Event::default().data(format!(r#"{{"db_version": {}}}"#, version));
-                Some((Ok(event), rx))
+                Some((Ok(event), (rx, stopping)))
             }
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 let event = Event::default().comment("lagged");
-                Some((Ok(event), rx))
+                Some((Ok(event), (rx, stopping)))
             }
             Err(broadcast::error::RecvError::Closed) => None,
         }
@@ -672,6 +680,7 @@ pub async fn start_sync_server(
     storage: Option<Arc<FileStorage>>,
 ) -> Result<ServerHandle> {
     let (event_tx, _) = broadcast::channel(128);
+    let (stopping_tx, stopping) = tokio::sync::watch::channel(());
     let state = Arc::new(ServerState {
         db,
         storage,
@@ -680,6 +689,7 @@ pub async fn start_sync_server(
         sync_keys: config.sync_keys,
         event_tx: event_tx.clone(),
         on_change_applied: config.on_change_applied,
+        stopping,
     });
 
     let app = create_sync_router(state);
@@ -720,6 +730,7 @@ pub async fn start_sync_server(
         axum::serve(listener, app)
             .with_graceful_shutdown(async {
                 let _ = shutdown_rx.await;
+                drop(stopping_tx);
             })
             .await
             .ok();

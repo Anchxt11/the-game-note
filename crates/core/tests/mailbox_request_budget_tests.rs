@@ -1,6 +1,7 @@
 //! Every mailbox request counts towards Cloudflare's free daily allowance. These tests run the
 //! real sync code against an in-process fake mailbox and count what it receives.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,12 +15,14 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use milanote_core::crypto::SyncKeys;
 use milanote_core::models::Board;
-use milanote_core::{Database, MailboxCheck, SyncCoordinator};
+use milanote_core::{Database, MailboxCheck, MailboxClient, SyncCoordinator};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 struct Fake {
     batches: Mutex<Vec<Value>>,
+    latest_seq: Mutex<usize>,
+    acked: Mutex<HashMap<String, usize>>,
     log: Mutex<Vec<&'static str>>,
     limit_reached: AtomicBool,
     events: broadcast::Sender<usize>,
@@ -51,8 +54,9 @@ async fn pull(State(f): State<Arc<Fake>>, Query(q): Query<After>) -> Response {
         return r;
     }
     let all = f.batches.lock().unwrap();
-    let batches: Vec<_> = all.iter().skip(q.after).cloned().collect();
-    Json(json!({ "batches": batches, "latest_seq": all.len(), "has_more": false })).into_response()
+    let batches: Vec<_> = all.iter().filter(|b| b["seq"].as_u64().unwrap() as usize > q.after).cloned().collect();
+    let latest = all.last().map_or(0, |b| b["seq"].as_u64().unwrap());
+    Json(json!({ "batches": batches, "latest_seq": latest, "has_more": false })).into_response()
 }
 
 async fn push(State(f): State<Arc<Fake>>, Json(body): Json<Value>) -> Response {
@@ -60,7 +64,12 @@ async fn push(State(f): State<Arc<Fake>>, Json(body): Json<Value>) -> Response {
         return r;
     }
     let mut all = f.batches.lock().unwrap();
-    let seq = all.len() + 1;
+    let seq = {
+        let mut latest = f.latest_seq.lock().unwrap();
+        *latest += 1;
+        *latest
+    };
+    f.acked.lock().unwrap().entry(body["device_id"].as_str().unwrap().to_string()).or_default();
     all.push(json!({
         "seq": seq, "device_id": body["device_id"], "created_at": 0, "size": 0, "envelope": body["envelope"],
     }));
@@ -68,8 +77,27 @@ async fn push(State(f): State<Arc<Fake>>, Json(body): Json<Value>) -> Response {
     Json(json!({ "seq": seq })).into_response()
 }
 
-async fn ack(State(f): State<Arc<Fake>>) -> Response {
-    f.request("ack").err().unwrap_or_else(|| Json(json!({ "ok": true })).into_response())
+/// Deletes batches every known device has fetched, like the real relay (which keeps the last 50).
+async fn ack(State(f): State<Arc<Fake>>, Json(body): Json<Value>) -> Response {
+    if let Err(r) = f.request("ack") {
+        return r;
+    }
+    let mut acked = f.acked.lock().unwrap();
+    let entry = acked.entry(body["device_id"].as_str().unwrap().to_string()).or_default();
+    *entry = (*entry).max(body["seq"].as_u64().unwrap() as usize);
+    let everyone = *acked.values().min().unwrap();
+    if acked.len() >= 2 && everyone > 0 {
+        f.batches.lock().unwrap().retain(|b| b["seq"].as_u64().unwrap() as usize > everyone);
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn health(State(f): State<Arc<Fake>>) -> Response {
+    if let Err(r) = f.request("health") {
+        return r;
+    }
+    let latest = *f.latest_seq.lock().unwrap();
+    Json(json!({ "status": "ok", "latest_seq": latest, "devices_count": 0 })).into_response()
 }
 
 async fn events(State(f): State<Arc<Fake>>) -> Response {
@@ -87,6 +115,8 @@ async fn events(State(f): State<Arc<Fake>>) -> Response {
 async fn start_fake() -> (Arc<Fake>, String) {
     let fake = Arc::new(Fake {
         batches: Mutex::default(),
+        latest_seq: Mutex::default(),
+        acked: Mutex::default(),
         log: Mutex::default(),
         limit_reached: AtomicBool::new(false),
         events: broadcast::channel(64).0,
@@ -94,6 +124,7 @@ async fn start_fake() -> (Arc<Fake>, String) {
     let app = Router::new()
         .route("/mailbox/changes", get(pull).post(push))
         .route("/mailbox/ack", post(ack))
+        .route("/mailbox/health", get(health))
         .route("/mailbox/events", get(events))
         .with_state(fake.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -207,6 +238,7 @@ async fn a_reset_mailbox_is_refilled() {
     device.trigger_sync_with(None, MailboxCheck::Force).await.unwrap();
 
     fake.batches.lock().unwrap().clear();
+    *fake.latest_seq.lock().unwrap() = 0;
     device.trigger_sync_with(None, MailboxCheck::Force).await.unwrap();
     assert_eq!(fake.batches.lock().unwrap().len(), 1, "local changes are uploaded again");
 }
@@ -235,4 +267,47 @@ async fn a_paused_app_makes_no_requests_and_catches_up_on_resume() {
     b.resume().await;
     b.trigger_sync_with(None, MailboxCheck::Force).await.unwrap();
     assert!(titles(&db_b).contains(&"Made while B was away".to_string()));
+}
+
+/// Acks everything the device has pulled, which the coordinator itself does at most every 5 minutes.
+async fn ack_all(url: &str, db: &Database, fake: &Fake) {
+    let keys = Arc::new(SyncKeys::derive_from_secret(&[7u8; 32]));
+    let latest = *fake.latest_seq.lock().unwrap() as u64;
+    MailboxClient::new(url.to_string(), hex::encode(db.get_site_id().unwrap()), keys).ack(latest).await.unwrap();
+}
+
+#[tokio::test]
+async fn people_who_join_late_get_the_whole_board() {
+    let (fake, url) = start_fake().await;
+    let (db_a, a) = device(&url);
+    let (db_b, b) = device(&url);
+    let sync_all = || async {
+        for d in [&a, &b, &a] {
+            d.trigger_sync_with(None, MailboxCheck::Force).await.unwrap();
+        }
+    };
+    add_board(&db_a, "Written by A long ago");
+    add_board(&db_b, "Written by B long ago");
+    sync_all().await;
+    ack_all(&url, &db_a, &fake).await;
+    ack_all(&url, &db_b, &fake).await;
+    assert!(fake.batches.lock().unwrap().is_empty(), "the relay dropped what both already have");
+
+    let copy = a.share_full_copy(None).await.unwrap().expect("has a relay");
+    let sent = fake.batches.lock().unwrap().len();
+    assert_eq!(a.share_full_copy(Some(copy)).await.unwrap(), Some(copy));
+    assert_eq!(fake.batches.lock().unwrap().len(), sent, "a recent copy is not uploaded again");
+
+    // Even after A and B have fetched everything and moved on, the copy stays for others.
+    add_board(&db_b, "Written by B later");
+    sync_all().await;
+    ack_all(&url, &db_a, &fake).await;
+    ack_all(&url, &db_b, &fake).await;
+    assert_eq!(titles(&db_b).len(), 3, "the copy changes nothing for people who are already in");
+
+    let (db_c, c) = device(&url);
+    c.trigger_sync_with(None, MailboxCheck::Force).await.unwrap();
+    let mut got = titles(&db_c);
+    got.sort();
+    assert_eq!(got, ["Written by A long ago", "Written by B later", "Written by B long ago"]);
 }

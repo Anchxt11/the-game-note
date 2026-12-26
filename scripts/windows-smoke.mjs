@@ -39,6 +39,20 @@ for ($i = 1; $i -le 25; $i++) {
 }
 Start-Sleep -Milliseconds 300; [W.N]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)`);
 
+/** Gets from the opening screen to the board, creating the account and the board the first time. */
+async function openBoard(page) {
+  await page.waitForSelector('#gn-username, .gn-spaces-open', { timeout: 30_000 });
+  if (await page.locator('#gn-username').isVisible()) {
+    await page.fill('#gn-username', 'Smoke');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('button', { name: /Create your board/ }).click();
+    await page.getByRole('button', { name: 'Create without a relay' }).click();
+  } else {
+    await page.getByRole('button', { name: /Smoke's board/ }).first().click();
+  }
+  await page.waitForSelector('.canvas-viewport', { timeout: 30_000 });
+}
+
 async function launch() {
   const app = spawn(exe, { stdio: 'inherit' });
   let exited = null;
@@ -48,7 +62,7 @@ async function launch() {
     try {
       const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
       const page = browser.contexts()[0].pages()[0];
-      await page.waitForSelector('.canvas-viewport', { timeout: 30_000 });
+      await openBoard(page);
       powershell(`${NATIVE} $h = (Get-Process -Id ${app.pid}).MainWindowHandle; [W.N]::ShowWindow($h, 3); [W.N]::SetForegroundWindow($h)`);
       await sleep(1500);
       return { app, browser, page };

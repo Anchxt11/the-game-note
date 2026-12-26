@@ -14,7 +14,7 @@ use crate::sync::protocol::{
     compress_payload, decompress_payload, SyncEnvelope, WireChange, WireChangesetPayload,
     MAX_DECOMPRESSED_PAYLOAD_BYTES,
 };
-use crate::sync::{apply_changes_conn, get_paged_changes, CrChange, CURRENT_SCHEMA_VERSION, PROTOCOL_VERSION};
+use crate::sync::{apply_changes_conn, get_paged_changes, CrChange, CrValue, CURRENT_SCHEMA_VERSION, PROTOCOL_VERSION};
 use crate::transport::{ChangeBatch, TransportError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -411,6 +411,106 @@ impl MailboxClient {
     }
 }
 
+/// Tidies up a typed relay address: adds a missing `https://` and drops a trailing slash.
+pub fn normalize_relay_url(url: &str) -> Result<String> {
+    let url = url.trim().trim_end_matches('/');
+    let url = if url.contains("://") { url.to_string() } else { format!("https://{}", url) };
+    match reqwest::Url::parse(&url) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| h.contains('.') || h == "localhost") => Ok(url),
+        _ => Err(AppError::InvalidOperation("That isn't a relay address. It looks like https://gamenote-mailbox.you.workers.dev".to_string())),
+    }
+}
+
+/// Checks that a Game Note relay answers at `url`, before any board uses it. Doesn't create a mailbox.
+pub async fn check_relay(url: &str) -> Result<()> {
+    let url = normalize_relay_url(url)?;
+    let fail = |m: &str| AppError::InvalidOperation(m.to_string());
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().unwrap_or_default();
+    let resp = client.get(format!("{}/health", url)).send().await.map_err(|_| fail("Nothing answered at that address"))?;
+    let body: serde_json::Value = resp.json().await.unwrap_or_default();
+    if body.get("service").and_then(|s| s.as_str()) != Some("gamenote-mailbox") {
+        return Err(fail("Something answered, but it isn't a Game Note relay"));
+    }
+    Ok(())
+}
+
+/// Device name that stands for people who haven't joined yet. The relay deletes what every
+/// device has fetched; this one never fetches, so what it still "needs" is kept.
+const FUTURE_JOINERS: &str = "future-joiners";
+/// Keeps an uploaded batch below what a relay can store in one row (2 MB).
+const COPY_BATCH_BYTES: usize = 1_000_000;
+
+/// Uploads the whole database and makes the relay keep it, along with everything after it, so
+/// somebody who joins later gets the complete board. Without this they would only get recent
+/// changes, because the relay deletes older ones. Returns the seq the copy starts at.
+pub async fn upload_full_copy(db: &Database, client: &MailboxClient) -> Result<u64> {
+    let keeper = MailboxClient::new(client.base_url.clone(), FUTURE_JOINERS.to_string(), client.sync_keys.clone());
+    // Stops deletion while the copy is on its way.
+    keeper.ack(0).await.map_err(to_app_error)?;
+
+    let local_site_id_hex = hex::encode(db.get_site_id()?);
+    let mut first_seq = None;
+    let mut cursor = 0;
+    loop {
+        // Unlike the normal upload this includes what others wrote.
+        let (changes, next_cursor, has_more) = {
+            let conn = db.conn();
+            get_paged_changes(&conn, cursor, 2000, None)?
+        };
+        for batch in split_by_size(changes, COPY_BATCH_BYTES) {
+            let seq = client
+                .push(&ChangeBatch {
+                    changes: batch,
+                    sender_site_id: local_site_id_hex.clone(),
+                    protocol_version: PROTOCOL_VERSION,
+                    schema_version: CURRENT_SCHEMA_VERSION,
+                })
+                .await
+                .map_err(to_app_error)?;
+            first_seq.get_or_insert(seq);
+            step_over_own_batch(db, seq)?;
+        }
+        cursor = next_cursor;
+        if !has_more {
+            break;
+        }
+    }
+
+    let first_seq = first_seq.ok_or_else(|| AppError::InvalidOperation("There is nothing to share yet".to_string()))?;
+    keeper.ack(first_seq - 1).await.map_err(to_app_error)?;
+    Ok(first_seq)
+}
+
+fn split_by_size(changes: Vec<CrChange>, max_bytes: usize) -> Vec<Vec<CrChange>> {
+    let mut batches: Vec<Vec<CrChange>> = Vec::new();
+    let mut size = 0;
+    for change in changes {
+        let bytes = 100 + change.pk.len() + match &change.val {
+            CrValue::Text(t) => t.len(),
+            CrValue::Blob(b) => b.len(),
+            _ => 0,
+        };
+        if batches.is_empty() || size + bytes > max_bytes {
+            batches.push(Vec::new());
+            size = 0;
+        }
+        size += bytes;
+        batches.last_mut().expect("just pushed").push(change);
+    }
+    batches
+}
+
+/// When our own batch directly follows what we already pulled there is nothing to fetch: step
+/// over it instead of spending a request on downloading it again.
+fn step_over_own_batch(db: &Database, seq: u64) -> Result<()> {
+    let conn = db.conn();
+    let pulled = cursors::get_cursor(&conn, "mailbox", CursorDirection::Pull)?;
+    if seq as i64 == pulled + 1 {
+        cursors::set_cursor(&conn, "mailbox", CursorDirection::Pull, seq as i64)?;
+    }
+    Ok(())
+}
+
 /// Reads `{"seq": N}` from an SSE event block. Comments (keepalive pings) give `None`.
 fn parse_event_seq(block: &[u8]) -> Option<u64> {
     std::str::from_utf8(block)
@@ -562,13 +662,7 @@ pub async fn push_to_mailbox(
 
             stats.rows_pushed += batch_len;
 
-            // Our own batch directly follows what we already pulled, so there is nothing to
-            // fetch: step over it instead of spending a request on downloading it again.
-            let conn = db.conn();
-            let pulled = cursors::get_cursor(&conn, "mailbox", CursorDirection::Pull)?;
-            if seq as i64 == pulled + 1 {
-                cursors::set_cursor(&conn, "mailbox", CursorDirection::Pull, seq as i64)?;
-            }
+            step_over_own_batch(db, seq)?;
         }
 
         {
@@ -593,7 +687,6 @@ pub async fn push_to_mailbox(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::CrValue;
 
     #[test]
     fn recognises_the_free_daily_limit() {
@@ -602,6 +695,17 @@ mod tests {
         assert!(is_daily_limit_error(429, "error code: 1027"));
         assert!(!is_daily_limit_error(500, "Internal Server Error"));
         assert!(!is_daily_limit_error(429, "slow down"));
+    }
+
+    #[test]
+    fn relay_addresses_are_tidied_up() {
+        for typed in ["r.example.dev", " https://r.example.dev/ ", "https://r.example.dev"] {
+            assert_eq!(normalize_relay_url(typed).unwrap(), "https://r.example.dev");
+        }
+        assert_eq!(normalize_relay_url("http://127.0.0.1:8787").unwrap(), "http://127.0.0.1:8787");
+        for bad in ["", "hello", "ftp://r.example.dev", "gamenote://join"] {
+            assert!(normalize_relay_url(bad).is_err(), "{}", bad);
+        }
     }
 
     #[test]

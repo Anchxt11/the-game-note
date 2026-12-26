@@ -2,6 +2,8 @@ import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMe
 import { flushSync } from 'react-dom';
 import { UnsortedDrawer } from './UnsortedDrawer';
 import { invoke } from '@tauri-apps/api/core';
+import { CommentAuthor, useCommentAuthor } from '../utils/commentAuthor';
+import { CommentAvatar } from './CommentAvatar';
 import { CommentCard } from './CommentCard';
 import { TaskListCard } from './TaskListCard';
 import { VariableCard } from './sim/VariableCard';
@@ -1073,8 +1075,9 @@ const InlineCommentBubble: React.FC<{
   const [isReplying, setIsReplying] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const messages: Array<{ id: string; author: string; text: string; time?: string; edited?: boolean }> =
+  const messages: Array<CommentAuthor & { id: string; text: string; time?: string; edited?: boolean }> =
     (targetEl.content?.inline_comments && targetEl.content.inline_comments[activeInlineComment.commentId]) || [];
+  const me = useCommentAuthor(messages.length, draft !== '');
 
   const showInputBox = messages.length === 0 || isReplying;
 
@@ -1083,7 +1086,7 @@ const InlineCommentBubble: React.FC<{
     if (!draft.trim()) return;
     const newMsg = {
       id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      author: 'A',
+      ...me,
       text: draft.trim(),
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
@@ -1129,9 +1132,7 @@ const InlineCommentBubble: React.FC<{
         <div className="comment-messages-list" style={{ maxHeight: '220px', overflowY: 'auto' }}>
           {messages.map((msg) => (
             <div key={msg.id} className="comment-message-item">
-              <div className="comment-avatar-circle" style={{ width: 28, height: 28, fontSize: 13 }}>
-                {msg.author || 'A'}
-              </div>
+              <CommentAvatar author={msg} small />
               <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', flexGrow: 1 }}>
                 {editingMsgId === msg.id ? (
                   <div className="comment-edit-row">
@@ -1173,6 +1174,7 @@ const InlineCommentBubble: React.FC<{
                   </div>
                 ) : (
                   <>
+                    {msg.author_name && <span className="comment-author-name">{msg.author_name}</span>}
                     <div className="comment-message-bubble">
                       {msg.text}
                     </div>
@@ -1214,7 +1216,7 @@ const InlineCommentBubble: React.FC<{
       )}
       {showInputBox && (
         <div className="comment-input-row">
-          <div className="comment-avatar-circle">A</div>
+          <CommentAvatar author={me} />
           <div className="comment-input-box-container">
             <input
               ref={inputRef}

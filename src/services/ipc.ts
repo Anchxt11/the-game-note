@@ -1,5 +1,5 @@
 import { Element, ElementPositionUpdate, Board, BoardTreeNode, SearchResult } from '../types';
-import { invoke } from '@tauri-apps/api/core';
+import { call } from './session';
 
 export const CANONICAL_ROOT_BOARD_ID = '37da11b3-458d-489d-904d-d5f83b0d1380';
 
@@ -12,7 +12,7 @@ export const resetRootBoardIdCache = () => {
 const getRootBoardId = async (): Promise<string> => {
   if (rootBoardIdCache) return rootBoardIdCache;
   try {
-    const boards = await invoke<Board[]>('list_boards', { parentId: null });
+    const boards = await call<Board[]>('list_boards', { parentId: null });
     if (boards.length > 0) {
       const canonical = boards.find((b) => b.id.toLowerCase() === CANONICAL_ROOT_BOARD_ID.toLowerCase());
       rootBoardIdCache = canonical ? canonical.id : boards[0].id;
@@ -33,7 +33,7 @@ export const resolveBoardId = async (boardId?: string | null): Promise<string> =
 };
 
 export const searchBoards = async (query: string): Promise<SearchResult[]> => {
-  return await invoke<SearchResult[]>('search_boards', { query });
+  return await call<SearchResult[]>('search_boards', { query });
 };
 
 // ---------------------------------------------------------------------------
@@ -64,26 +64,26 @@ export const hasRecentLocalWrites = (graceMs = 400): boolean =>
 
 export const ipcService = {
   listBoards: async (parentId?: string | null): Promise<Board[]> => {
-    return await invoke<Board[]>('list_boards', { parentId: parentId || null });
+    return await call<Board[]>('list_boards', { parentId: parentId || null });
   },
 
   getBoardTree: async (): Promise<BoardTreeNode[]> => {
-    return await invoke<BoardTreeNode[]>('get_board_tree');
+    return await call<BoardTreeNode[]>('get_board_tree');
   },
 
   getElementsForBoard: async (boardId: string): Promise<Element[]> => {
     const resolvedId = await resolveBoardId(boardId);
-    return await invoke<Element[]>('get_board_elements', { boardId: resolvedId });
+    return await call<Element[]>('get_board_elements', { boardId: resolvedId });
   },
 
   /** Elements of the given types from every board (design data is project-wide). */
   getElementsByTypes: async (types: readonly string[]): Promise<Element[]> => {
-    return await invoke<Element[]>('get_elements_by_types', { types: [...types] });
+    return await call<Element[]>('get_elements_by_types', { types: [...types] });
   },
 
   syncBoardState: async (boardId: string, elements: Element[]): Promise<void> => {
     const resolvedId = await resolveBoardId(boardId);
-    await queueWrite(() => invoke('sync_board_state', { boardId: resolvedId, elements }));
+    await queueWrite(() => call('sync_board_state', { boardId: resolvedId, elements }));
   },
 
   // Creates a new element. If elementData already has an id (e.g. paste), it is preserved.
@@ -96,35 +96,35 @@ export const ipcService = {
       updated_at: now,
     } as Element;
     newElement.board_id = await resolveBoardId(newElement.board_id);
-    await queueWrite(() => invoke('create_element', { element: newElement }));
+    await queueWrite(() => call('create_element', { element: newElement }));
     return newElement;
   },
 
   batchUpdateElementPositions: async (updates: ElementPositionUpdate[]): Promise<void> => {
     if (updates.length === 0) return;
-    await queueWrite(() => invoke('update_element_positions', { updates }));
+    await queueWrite(() => call('update_element_positions', { updates }));
   },
 
   updateElementContent: async (id: string, content: Record<string, any>): Promise<void> => {
-    await queueWrite(() => invoke('update_element_content', { id, content }));
+    await queueWrite(() => call('update_element_content', { id, content }));
   },
 
   updateElementStyle: async (id: string, style: Record<string, any>): Promise<void> => {
-    await queueWrite(() => invoke('update_element_style', { id, style }));
+    await queueWrite(() => call('update_element_style', { id, style }));
   },
 
   updateElementBoardId: async (id: string, board_id: string): Promise<void> => {
     const resolvedId = await resolveBoardId(board_id);
-    await queueWrite(() => invoke('update_element_board_id', { id, boardId: resolvedId }));
+    await queueWrite(() => call('update_element_board_id', { id, boardId: resolvedId }));
   },
 
   deleteElement: async (id: string): Promise<void> => {
-    await queueWrite(() => invoke('delete_element', { id }));
+    await queueWrite(() => call('delete_element', { id }));
   },
 
   createBoard: async (title: string, parentId?: string | null, colorTheme?: string | null): Promise<Board> => {
     const resolvedParentId = parentId ? await resolveBoardId(parentId) : null;
-    return await invoke<Board>('create_board', {
+    return await call<Board>('create_board', {
       title,
       parentId: resolvedParentId,
       colorTheme: colorTheme || null,
@@ -133,12 +133,12 @@ export const ipcService = {
 
   updateBoard: async (boardId: string, title?: string, colorTheme?: string): Promise<Board> => {
     const resolvedId = await resolveBoardId(boardId);
-    return await queueWrite(() => invoke<Board>('update_board', { id: resolvedId, title, colorTheme }));
+    return await queueWrite(() => call<Board>('update_board', { id: resolvedId, title, colorTheme }));
   },
 
   deleteBoard: async (id: string): Promise<void> => {
     const resolvedId = await resolveBoardId(id);
-    await invoke('delete_board', { id: resolvedId });
+    await call('delete_board', { id: resolvedId });
   },
 
   searchElements: async (_query: string) => {
@@ -150,27 +150,27 @@ export const ipcService = {
   },
 
   storeImageFile: async (base64Data: string): Promise<StoredImageInfo> => {
-    return await invoke<StoredImageInfo>('store_image_file', { base64Data });
+    return await call<StoredImageInfo>('store_image_file', { base64Data });
   },
 
   getImageFile: async (fileId: string): Promise<string> => {
-    return await invoke<string>('get_image_file', { fileId });
+    return await call<string>('get_image_file', { fileId });
   },
 
   createBackup: async (label?: string): Promise<BackupInfo> => {
-    return await invoke<BackupInfo>('create_backup', { label: label || null });
+    return await call<BackupInfo>('create_backup', { label: label || null });
   },
 
   listBackups: async (): Promise<BackupInfo[]> => {
-    return await invoke<BackupInfo[]>('list_backups');
+    return await call<BackupInfo[]>('list_backups');
   },
 
   restoreBackup: async (filename: string): Promise<string> => {
-    return await invoke<string>('restore_backup', { filename });
+    return await call<string>('restore_backup', { filename });
   },
 
   exportBackup: async (targetPath: string): Promise<void> => {
-    await invoke('export_backup', { targetPath });
+    await call('export_backup', { targetPath });
   },
 };
 
@@ -246,13 +246,6 @@ export interface SyncStatus {
   cloud_limit_reset_at: number | null;
 }
 
-export interface StartPairingResponse {
-  pairing_code: string;
-  qr_svg: string;
-  recovery_code: string;
-  hub_hints: string[];
-}
-
 export interface PeerHealth {
   status: string;
   site_id: string;
@@ -264,31 +257,25 @@ export interface PeerHealth {
 
 export const syncService = {
   getConfig: async (): Promise<SyncConfig> => {
-    return await invoke<SyncConfig>('get_sync_config');
+    return await call<SyncConfig>('get_sync_config');
   },
   saveConfig: async (config: SyncConfig): Promise<void> => {
-    await invoke('save_sync_config', { config });
-  },
-  startPairing: async (): Promise<StartPairingResponse> => {
-    return await invoke<StartPairingResponse>('start_pairing');
-  },
-  completePairing: async (code: string): Promise<SyncConfig> => {
-    return await invoke<SyncConfig>('complete_pairing', { code });
+    await call('save_sync_config', { config });
   },
   listPeers: async (): Promise<PeerConfig[]> => {
-    return await invoke<PeerConfig[]>('list_peers');
+    return await call<PeerConfig[]>('list_peers');
   },
   addPeer: async (peer: PeerConfig): Promise<SyncConfig> => {
-    return await invoke<SyncConfig>('add_peer', { peer });
+    return await call<SyncConfig>('add_peer', { peer });
   },
   removePeer: async (siteId: string): Promise<SyncConfig> => {
-    return await invoke<SyncConfig>('remove_peer', { siteId });
+    return await call<SyncConfig>('remove_peer', { siteId });
   },
   testPeer: async (url: string, kind: string): Promise<PeerHealth> => {
-    return await invoke<PeerHealth>('test_peer', { url, kind });
+    return await call<PeerHealth>('test_peer', { url, kind });
   },
   testMailbox: async (url: string): Promise<{ status: string; latest_seq: number; devices_count: number }> => {
-    return await invoke('test_mailbox', { url });
+    return await call('test_mailbox', { url });
   },
   /**
    * Uploads local changes and syncs Wi-Fi peers. The cloud relay has a daily request limit, so it is
@@ -296,23 +283,23 @@ export const syncService = {
    * and 'force' (the user asked) always checks.
    */
   triggerSync: async (mode: 'auto' | 'refresh' | 'force' = 'auto'): Promise<any> => {
-    return await invoke('trigger_sync', { peerId: null, mode });
+    return await call('trigger_sync', { peerId: null, mode });
   },
   /** Android only: syncing pauses shortly after the app goes to the background. */
   setAppVisible: async (visible: boolean): Promise<void> => {
-    await invoke('set_app_visible', { visible });
+    await call('set_app_visible', { visible });
   },
   getStatus: async (): Promise<SyncStatus> => {
-    return await invoke<SyncStatus>('get_sync_status');
+    return await call<SyncStatus>('get_sync_status');
   },
   exportLog: async (): Promise<string> => {
-    return await invoke<string>('export_sync_log');
+    return await call<string>('export_sync_log');
   },
   forgetPeer: async (peerId: string): Promise<void> => {
-    await invoke('sync_forget_peer', { peerId });
+    await call('sync_forget_peer', { peerId });
   },
   clearInactivePeers: async (): Promise<void> => {
-    await invoke('sync_clear_inactive_peers');
+    await call('sync_clear_inactive_peers');
   },
 };
 

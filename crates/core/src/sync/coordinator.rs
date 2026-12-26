@@ -12,7 +12,7 @@ use crate::sync::cursors::{self, CursorDirection};
 use crate::sync::engine::{sync_with_peer, SyncStats};
 use crate::storage::{is_valid_file_id, FileStorage};
 use crate::transport::client::HttpClient;
-use crate::transport::mailbox::{pull_from_mailbox, push_to_mailbox, MailboxClient, MailboxSyncStats};
+use crate::transport::mailbox::{pull_from_mailbox, push_to_mailbox, upload_full_copy, MailboxClient, MailboxSyncStats};
 use crate::transport::{Transport, TransportKind};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -382,6 +382,25 @@ impl SyncCoordinator {
         } else {
             now + retry_delay_secs(failures) as i64 * 1000
         };
+    }
+
+    /// Makes sure the relay holds a full copy of the board for people who join (see
+    /// `upload_full_copy`). `previous` is where the last one starts; it is reused until enough has
+    /// happened since that a new one makes joining faster. `None` when there is no relay.
+    pub async fn share_full_copy(&self, previous: Option<u64>) -> Result<Option<u64>> {
+        const MAX_AGE_BATCHES: u64 = 1000;
+        let _guard = self.mailbox_lock.lock().await;
+        let Some(client) = self.mailbox_client().await else {
+            return Ok(None);
+        };
+        if let Some(seq) = previous {
+            let latest = client.health().await.map_err(|e| AppError::InvalidOperation(e.to_string()))?.latest_seq;
+            // A lower number means the relay was reset and the copy is gone.
+            if latest >= seq && latest - seq < MAX_AGE_BATCHES {
+                return Ok(Some(seq));
+            }
+        }
+        upload_full_copy(&self.db, &client).await.map(Some)
     }
 
     /// Best-effort and rare: a late ack only means the mailbox keeps old batches a little longer.
