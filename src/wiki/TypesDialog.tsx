@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, Plus, ArrowUp, ArrowDown, Trash2, Archive, Package, Search } from 'lucide-react';
+import { useBackButton } from '../utils/backButton';
 import { useWiki } from './WikiContext';
 import { wikiApi } from './api';
 import { WikiIcon, ICON_NAMES } from './wikiUtils';
@@ -46,6 +47,7 @@ export const TypesDialog: React.FC = () => {
   };
 
   const close = () => wiki.setTypesDialogOpen(false);
+  useBackButton(true, close);
   if (!schema || !wiki.gameBoardId) return null;
   const gameId = wiki.gameBoardId;
   const type = schema.types.find((t) => t.id === selected) ?? null;

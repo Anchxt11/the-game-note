@@ -17,7 +17,7 @@ import { ContextMenu } from './components/ContextMenu';
 import { MobileBottomBar } from './components/MobileBottomBar';
 import { SyncStatusIndicator } from './components/SyncStatusIndicator';
 import { SyncSettingsModal } from './components/SyncSettingsModal';
-import { isPhoneScreen, isTouchPrimary, isTablet, isAndroidTablet, getDeviceCategory } from './utils/platform';
+import { isPhoneScreen, isTouchPrimary, isTablet, isAndroid, isAndroidTablet, getDeviceCategory } from './utils/platform';
 import { ipcService, syncService, resolveBoardId, CANONICAL_ROOT_BOARD_ID, hasRecentLocalWrites } from './services/ipc';
 import { imageCache } from './services/imageCache';
 import { getBoardThemeForTitle } from './utils/boardIconUtils';
@@ -432,8 +432,10 @@ export const App: React.FC = () => {
     const handleFocus = () => {
       triggerSyncCycle();
     };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
+    const handleVisibility = async () => {
+      const visible = document.visibilityState === 'visible';
+      if (isAndroid()) await syncService.setAppVisible(visible).catch(() => {});
+      if (visible) {
         triggerSyncCycle();
         refreshCurrentBoardElements();
       }
@@ -1509,6 +1511,21 @@ export const App: React.FC = () => {
     handleDropTool(tool, Math.round(targetX - offsetX), Math.round(targetY - offsetY), targetColumnId, false, targetBoardId);
   };
 
+  /** Places a card for each wiki entry in the middle of the visible board. */
+  const handlePlaceEntries = (entryIds: string[]) => {
+    const rect = document.querySelector('.canvas-viewport')?.getBoundingClientRect();
+    if (!rect) return;
+    entryIds.forEach((id, i) => {
+      droppingEntryRef.current = id;
+      handleDropToolAtScreen('entry', rect.left + rect.width / 2 + i * 24, rect.top + rect.height / 2 + i * 24);
+    });
+    // On phones the wiki covers the board: show where the cards went.
+    if (getDeviceCategory() === 'phone') {
+      wiki.setSidebarOpen(false);
+      wiki.openEntry(null);
+    }
+  };
+
   const handleCreateQuickLine = async (sourceElId: string): Promise<string> => {
     recordHistory(elements);
     const sourceEl = elements.find(el => el.id === sourceElId);
@@ -2511,6 +2528,12 @@ export const App: React.FC = () => {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onOpenSearch={() => wiki.setPaletteOpen(true)}
+        onOpenWiki={() => wiki.setSidebarOpen(true)}
+        onOpenElement={(id) => {
+          const el = elements.find((x) => x.id === id);
+          if (el?.element_type === 'entry') wiki.openEntry(el.content?.entry_id ?? null);
+          else handleSetEditingElement(id);
+        }}
         activeTool={activeTool}
         onSelectTool={handleSelectTool}
         onDropToolAtScreen={handleDropToolAtScreen}
@@ -2606,12 +2629,13 @@ export const App: React.FC = () => {
         onSyncApplied={refreshCurrentBoardElements}
       />
       <WikiSidebar
+        onPlaceEntries={handlePlaceEntries}
         onDropEntry={(entryId, clientX, clientY) => {
           droppingEntryRef.current = entryId;
           handleDropToolAtScreen('entry' as ToolType, clientX, clientY);
         }}
       />
-      <EntryPanel />
+      <EntryPanel onPlace={(id) => handlePlaceEntries([id])} />
       <MentionLayer />
       {wiki.archiveOpen && <ArchiveDialog />}
       {wiki.pendingCreate && (

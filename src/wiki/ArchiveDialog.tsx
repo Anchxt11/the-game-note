@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, Search, RotateCcw, Trash2, Folder, StickyNote, BookOpen, Shapes, Archive } from 'lucide-react';
+import { useBackButton } from '../utils/backButton';
 import { useWiki } from './WikiContext';
 import { wikiApi } from './api';
 import { fuzzyScore } from './fuzzy';
@@ -75,6 +76,8 @@ export const ArchiveDialog: React.FC = () => {
   };
 
   const counts = (k: ArchiveKind | 'all') => (items ?? []).filter((i) => k === 'all' || i.kind === k).length;
+
+  useBackButton(true, close);
 
   return (
     <div className="gn-modal-backdrop" onMouseDown={close} onClick={(e) => e.stopPropagation()}>

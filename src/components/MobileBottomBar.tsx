@@ -5,7 +5,6 @@ import {
   Plus,
   Undo2,
   Redo2,
-  HelpCircle,
   Search,
   Bell,
   Settings,
@@ -46,6 +45,9 @@ import {
   PenTool,
   Edit3,
   Database,
+  BookOpen,
+  BookPlus,
+  AtSign,
 } from 'lucide-react';
 import { SyncStatusIndicator } from './SyncStatusIndicator';
 import { BoardIconPanel } from './BoardIconPanel';
@@ -62,6 +64,9 @@ interface MobileBottomBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onOpenSearch: () => void;
+  onOpenWiki: () => void;
+  /** Opens a wiki entry card's page, or the editor of a drawing or sketch. */
+  onOpenElement: (id: string) => void;
   activeTool: ToolType;
   onSelectTool: (tool: ToolType) => void;
   selectedElement: Element | null;
@@ -126,6 +131,8 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   onUndo,
   onRedo,
   onOpenSearch,
+  onOpenWiki,
+  onOpenElement,
   activeTool,
   onSelectTool,
   selectedElement,
@@ -306,6 +313,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
     { tool: 'image', label: 'Image', icon: <Camera size={20} /> },
     { tool: 'table', label: 'Table', icon: <TableIcon size={20} /> },
     { tool: 'line', label: 'Line', icon: <Minus size={20} /> },
+    { tool: 'entry', label: 'Wiki entry', icon: <BookOpen size={20} /> },
     { tool: 'draw', label: 'Draw', icon: <PenTool size={20} /> },
     { tool: 'sketch', label: 'Sketch', icon: <Edit3 size={20} /> },
     { tool: 'variable', label: 'Variable', icon: <VariableIcon size={20} /> },
@@ -694,6 +702,16 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
       cellStyles: newStyles,
       cellTypes: newTypes,
     });
+  };
+
+  /** Types "@" at the caret, which opens the entry picker. */
+  const startMention = () => {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) sel.collapseToEnd();
+    const node = sel?.anchorNode;
+    const before = node instanceof Text ? node.data.slice(0, sel!.anchorOffset) : '';
+    // The picker only opens for an @ that starts a word.
+    document.execCommand('insertText', false, /[^\s\u00a0([]$/.test(before) ? ' @' : '@');
   };
 
   const handleTextFormat = (cmd: string, val: string = '') => {
@@ -1347,6 +1365,34 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
         {isTyping ? (
           <div className="mobile-text-formatting-bar">
             <div className="mobile-text-format-actions-scroll">
+              {/* Wiki links: @ opens the entry picker, the book turns selected text into an entry */}
+              <button
+                className="mobile-format-btn"
+                onTouchStart={(e) => e.preventDefault()}
+                onPointerDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  startMention();
+                }}
+                title="Link a wiki entry"
+              >
+                <AtSign size={18} />
+              </button>
+              <button
+                className="mobile-format-btn"
+                onTouchStart={(e) => e.preventDefault()}
+                onPointerDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  window.dispatchEvent(new Event('gn-make-entry'));
+                }}
+                title="Make a wiki entry from the selected text"
+              >
+                <BookPlus size={18} />
+              </button>
+
               {/* T button with rainbow dot (Screenshot 2) */}
               <button
                 className="mobile-format-btn"
@@ -1679,6 +1725,16 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                     </div>
                     <span>Color</span>
                   </button>
+
+                  {/* WIKI ENTRY, DRAWING AND SKETCH: open the full-screen page or editor */}
+                  {selectedElement && ['entry', 'drawing', 'sketch'].includes(selectedElement.element_type) && (
+                    <button className="mobile-action-btn" onClick={() => onOpenElement(selectedElement.id)} title="Open">
+                      <div className="mobile-action-icon-box">
+                        {selectedElement.element_type === 'entry' ? <BookOpen size={19} /> : <PenTool size={19} />}
+                      </div>
+                      <span>{selectedElement.element_type === 'entry' ? 'Open' : 'Edit'}</span>
+                    </button>
+                  )}
 
                   {/* NOTE ACTIONS */}
                   {selectedElement?.element_type === 'note' && (
@@ -2034,11 +2090,14 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
             <div className="mobile-system-group right">
               <button
                 className="mobile-system-btn"
-                onClick={() => {}}
-                title="Help"
+                onClick={() => {
+                  onOpenWiki();
+                  setActiveMenu('default');
+                }}
+                title="Wiki"
               >
-                <HelpCircle size={21} />
-                <span>Help</span>
+                <BookOpen size={21} />
+                <span>Wiki</span>
               </button>
 
               <button

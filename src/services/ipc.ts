@@ -298,6 +298,10 @@ export const syncService = {
   triggerSync: async (mode: 'auto' | 'refresh' | 'force' = 'auto'): Promise<any> => {
     return await invoke('trigger_sync', { peerId: null, mode });
   },
+  /** Android only: syncing pauses shortly after the app goes to the background. */
+  setAppVisible: async (visible: boolean): Promise<void> => {
+    await invoke('set_app_visible', { visible });
+  },
   getStatus: async (): Promise<SyncStatus> => {
     return await invoke<SyncStatus>('get_sync_status');
   },

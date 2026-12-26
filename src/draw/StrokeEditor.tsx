@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom';
 import { Eraser, MousePointer2, Pencil, Redo2, Undo2 } from 'lucide-react';
 import { Box, Stroke, hitsPoint, hitsRect, moveStroke, newStrokeId, simplify, strokePath } from './strokes';
+import { useBackButton } from '../utils/backButton';
 import './draw.css';
 
 /** Where stroke space sits on screen: client = origin + point * scale. */
@@ -346,6 +347,13 @@ export const StrokeEditor: React.FC<Props> = ({ strokes: initial, viewport, page
         : s)), group);
     }
   };
+
+  // Back never drops unsaved strokes; the Discard button does.
+  useBackButton(true, () => {
+    if (popover) setPopover(null);
+    else if (selected.size > 0) setSelected(new Set());
+    else if (!dirty) onClose();
+  });
 
   const save = () => { if (dirty && !actionRef.current) onSave(strokes); };
 

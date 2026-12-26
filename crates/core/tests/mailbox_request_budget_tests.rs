@@ -210,3 +210,29 @@ async fn a_reset_mailbox_is_refilled() {
     device.trigger_sync_with(None, MailboxCheck::Force).await.unwrap();
     assert_eq!(fake.batches.lock().unwrap().len(), 1, "local changes are uploaded again");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_app_makes_no_requests_and_catches_up_on_resume() {
+    let (fake, url) = start_fake().await;
+    let (db_a, a) = device(&url);
+    let (db_b, b) = device(&url);
+    let listening = b.clone();
+    tokio::spawn(async move { listening.run_mailbox_listener(|| {}).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // In the background on Android: the live stream closes too, so nothing is fetched.
+    b.pause().await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    fake.take_log();
+    add_board(&db_a, "Made while B was away");
+    a.trigger_sync_with(None, MailboxCheck::Force).await.unwrap();
+    fake.take_log();
+    b.trigger_sync_with(None, MailboxCheck::Force).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(fake.take_log().is_empty());
+    assert!(!titles(&db_b).contains(&"Made while B was away".to_string()));
+
+    b.resume().await;
+    b.trigger_sync_with(None, MailboxCheck::Force).await.unwrap();
+    assert!(titles(&db_b).contains(&"Made while B was away".to_string()));
+}

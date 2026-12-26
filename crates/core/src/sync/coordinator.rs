@@ -434,7 +434,7 @@ impl SyncCoordinator {
                                 None => break,
                             },
                             _ = tokio::time::sleep(TICK) => {
-                                if self.mailbox_config().await != config {
+                                if self.is_paused() || self.mailbox_config().await != config {
                                     break;
                                 }
                             }
@@ -448,6 +448,11 @@ impl SyncCoordinator {
                     on_update();
                 }
                 Err(e) => log::debug!("Mailbox live events unavailable: {}", e),
+            }
+
+            if self.is_paused() {
+                failures = 0;
+                continue;
             }
 
             // A connection that keeps dropping must not turn into constant reconnecting.

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, ArrowUpRight, Link2 } from 'lucide-react';
 import { useWiki, type WikiApi } from './WikiContext';
+import { isTouchPrimary } from '../utils/platform';
 import { useSim } from '../sim/SimContext';
 import { WikiIcon, displayValue } from './wikiUtils';
 import { htmlToText, mentionElement, rankEntries } from './mentionUtils';
@@ -456,7 +457,7 @@ export const MentionLayer: React.FC = () => {
               </button>
             ))}
           </div>
-          <div className="gn-mention-picker-foot">↑↓ choose · Enter pick · Esc close</div>
+          <div className="gn-mention-picker-foot">{isTouchPrimary() ? 'Tap an entry to link it' : '↑↓ choose · Enter pick · Esc close'}</div>
         </FloatingBox>
       )}
       {preview && !picker && (
@@ -477,11 +478,16 @@ export const MentionLayer: React.FC = () => {
 const FloatingBox: React.FC<{ rect: DOMRect; className: string; width: number; children: React.ReactNode; onMouseEnter?: () => void; onMouseLeave?: () => void }> = ({
   rect, className, width, children, onMouseEnter, onMouseLeave,
 }) => {
-  const below = rect.bottom + 280 < window.innerHeight || rect.top < 300;
+  // The on-screen keyboard, and on phones the bar above it, cover the bottom of the window.
+  const viewport = window.visualViewport;
+  const bar = document.querySelector('.mobile-main-bottom-bar') as HTMLElement | null;
+  const visibleBottom = (viewport ? viewport.offsetTop + viewport.height : window.innerHeight) - (bar?.offsetHeight ?? 0);
+  const roomBelow = visibleBottom - rect.bottom - 14;
+  const below = roomBelow > 280 || roomBelow >= rect.top;
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
   const style: React.CSSProperties = below
-    ? { left, top: rect.bottom + 6, width }
-    : { left, bottom: window.innerHeight - rect.top + 6, width };
+    ? { left, top: rect.bottom + 6, width, maxHeight: Math.min(320, Math.max(140, roomBelow)) }
+    : { left, bottom: window.innerHeight - rect.top + 6, width, maxHeight: Math.min(320, Math.max(140, rect.top - 14)) };
   return (
     <div
       className={className}
@@ -543,7 +549,7 @@ const MentionPreview: React.FC<{ id: string; rect: DOMRect; unlinked: boolean; o
         </div>
       )}
       {text && <div className="gn-mention-preview-body">{text.length > 200 ? `${text.slice(0, 200)}…` : text}</div>}
-      {unlinked && <div className="gn-mention-preview-hint"><Link2 size={12} /> Click the highlighted words to link them.</div>}
+      {unlinked && <div className="gn-mention-preview-hint"><Link2 size={12} /> {isTouchPrimary() ? 'Tap' : 'Click'} the highlighted words to link them.</div>}
     </FloatingBox>
   );
 };

@@ -706,3 +706,49 @@ body a.gn-mention:hover { opacity: 1; background: rgba(60, 126, 255, 0.3); }
 .gn-img-frame:hover .gn-img-overlay, .gn-img-frame:focus-within .gn-img-overlay { opacity: 1; }
 .gn-img-overlay .gn-img-btn { background: rgba(20, 20, 20, 0.82); border-color: rgba(255, 255, 255, 0.18); backdrop-filter: blur(6px); }
 @media (hover: none) { .gn-img-overlay { opacity: 1; } }
+
+/* Android: touch screens and phones ------------------------------------------ */
+@media (pointer: coarse) {
+  .gn-icon-btn { min-width: 38px; min-height: 38px; justify-content: center; }
+  .gn-ws-search .gn-icon-btn, .gn-ref-item .gn-icon-btn { min-width: 30px; min-height: 30px; }
+  .gn-ws-row { min-height: 42px; }
+  .gn-ws-check, .gn-ws-pin { opacity: 1; padding: 11px 8px; }
+  .gn-ws-group { min-height: 38px; }
+  .gn-ws-group-actions { display: inline-flex; }
+  .gn-ws-group-actions button { padding: 9px 8px; }
+  .gn-ws-new-menu button, .gn-type-option, .gn-mention-option, .gn-palette-item, .gn-ref-option, .gn-history-item { min-height: 42px; }
+  .gn-ws-selects select, .gn-ws-bulk select, .gn-prop-input, .gn-entry-code-input, .gn-ref-qty, .gn-img-btn { min-height: 36px; }
+  .gn-rich-toolbar button { min-width: 40px; min-height: 38px; }
+  .gn-tabs button { min-height: 36px; }
+}
+
+/* A tablet has a filler band above the top bar for the status bar. */
+body.device-tablet .gn-entry-panel { top: calc(var(--milanote-header-height, 48px) + max(var(--safe-area-top, 0px), 28px) + 8px); }
+
+/* Phones: wiki pages are full screen, above the app's own bars and floating pills. */
+body.device-phone .gn-wiki-sidebar,
+body.device-phone .gn-entry-panel {
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: var(--mobile-keyboard-height, 0px);
+  width: auto;
+  max-height: none;
+  padding-top: var(--safe-area-top, 0px);
+  padding-bottom: var(--safe-area-bottom, 0px);
+  border-left: none;
+  border-right: none;
+  border-radius: 0;
+}
+body.device-phone .gn-wiki-sidebar { z-index: 100010; }
+body.device-phone .gn-entry-panel { z-index: 100020; }
+body.device-phone .gn-modal-backdrop {
+  z-index: 100030;
+  bottom: var(--mobile-keyboard-height, 0px);
+  padding: max(12px, var(--safe-area-top, 0px)) 12px max(12px, var(--safe-area-bottom, 0px));
+}
+body.device-phone .gn-modal-backdrop > .gn-modal { max-height: 100%; }
+body.device-phone .gn-mention-picker, body.device-phone .gn-mention-preview { z-index: 100040; }
+body.device-phone .gn-ws-ghost { z-index: 100050; }
+body.device-phone .gn-palette-input kbd, body.device-phone .gn-palette-foot { display: none; }
+body.device-phone .gn-type-pack { display: none; }
