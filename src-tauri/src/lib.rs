@@ -1,6 +1,8 @@
 mod commands;
 #[cfg(target_os = "linux")]
 mod linux_frame_rate;
+#[cfg(target_os = "linux")]
+mod linux_vblank;
 mod sync_state;
 mod wiki_commands;
 
