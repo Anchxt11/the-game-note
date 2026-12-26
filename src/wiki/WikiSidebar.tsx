@@ -1,9 +1,11 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   X, Plus, Search, Settings2, Archive, Pin, PinOff, FolderPlus, Folder, FolderOpen, ChevronDown, ChevronRight,
-  Pencil, Trash2, CheckSquare, Square,
+  Pencil, Trash2, CheckSquare, Square, SquarePlus,
 } from 'lucide-react';
 import { useWiki } from './WikiContext';
+import { useBackButton } from '../utils/backButton';
+import { isTouchPrimary } from '../utils/platform';
 import { wikiApi } from './api';
 import { WikiIcon } from './wikiUtils';
 import { bestScore } from './fuzzy';
@@ -14,6 +16,8 @@ import type { EntryType, EntryWithValues, WikiFolder } from './types';
 interface Props {
   /** An entry row was dragged out of the sidebar and dropped at this screen point. */
   onDropEntry: (entryId: string, clientX: number, clientY: number) => void;
+  /** Places cards for these entries in the middle of the screen. */
+  onPlaceEntries: (entryIds: string[]) => void;
 }
 
 type GroupBy = 'type' | 'folder';
@@ -30,7 +34,7 @@ const DRAG_THRESHOLD = 6;
  * The wiki of the open game as a list: pinned entries, then entries grouped by type or
  * by folder. Filter, sort, select several and act on them, or drag one onto the board.
  */
-export const WikiSidebar: React.FC<Props> = ({ onDropEntry }) => {
+export const WikiSidebar: React.FC<Props> = ({ onDropEntry, onPlaceEntries }) => {
   const wiki = useWiki();
   const [scope, setScope] = useState<'game' | 'shared'>('game');
   const [filter, setFilter] = useState('');
@@ -226,10 +230,19 @@ export const WikiSidebar: React.FC<Props> = ({ onDropEntry }) => {
       window.addEventListener('click', swallow, { capture: true, once: true });
       setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 50);
     };
+    // A touch that turns into scrolling the list ends with a cancel, not an up.
+    const cancel = () => { press.current = null; setDrag(null); };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
-    return () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointercancel', cancel);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+    };
   }, [selected, onDropEntry]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useBackButton(wiki.sidebarOpen, () => { if (selected.size > 0) setSelected(new Set()); else wiki.setSidebarOpen(false); });
 
   if (!wiki.sidebarOpen) return null;
 
@@ -343,7 +356,7 @@ export const WikiSidebar: React.FC<Props> = ({ onDropEntry }) => {
                     );
                   });
                 })()}
-                <button onClick={() => { setNewMenu(false); wiki.setPaletteOpen(true); }} className="gn-muted">More types… (Ctrl+K, “new …”)</button>
+                <button onClick={() => { setNewMenu(false); wiki.setPaletteOpen(true); }} className="gn-muted">{isTouchPrimary() ? 'More types… (search “new …”)' : 'More types… (Ctrl+K, “new …”)'}</button>
               </div>
             )}
           </div>
@@ -402,6 +415,7 @@ export const WikiSidebar: React.FC<Props> = ({ onDropEntry }) => {
               </React.Fragment>
             ))}
           </select>
+          <button className="gn-icon-btn" title="Place on the board" onClick={() => { onPlaceEntries([...selected]); setSelected(new Set()); }}><SquarePlus size={13} /></button>
           <button className="gn-icon-btn" title="Pin" onClick={() => bulk({ pinned: true })}><Pin size={13} /></button>
           <button className="gn-icon-btn" title="Unpin" onClick={() => bulk({ pinned: false })}><PinOff size={13} /></button>
           <button className="gn-icon-btn" title="Move to Archive" onClick={bulkArchive}><Archive size={13} /></button>
@@ -430,7 +444,9 @@ export const WikiSidebar: React.FC<Props> = ({ onDropEntry }) => {
           </React.Fragment>
         ))}
       </div>
-      <div className="gn-ws-foot gn-muted">Drag an entry onto the board to place its card. Ctrl-click or Shift-click to select several.</div>
+      <div className="gn-ws-foot gn-muted">{isTouchPrimary()
+        ? 'Tick entries to place them on the board, move them or archive them.'
+        : 'Drag an entry onto the board to place its card. Ctrl-click or Shift-click to select several.'}</div>
 
       {drag && (
         <div className="gn-ws-ghost" style={{ left: drag.x + 12, top: drag.y + 8 }}>

@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use milanote_core::crypto::SyncKeys;
 use milanote_core::pairing::{
@@ -589,6 +590,33 @@ pub async fn trigger_sync(
 #[tauri::command]
 pub async fn get_sync_status(sync_state: State<'_, AppSyncState>) -> Result<SyncStatus, String> {
     sync_state.coordinator.get_status().await.map_err(|e| e.to_string())
+}
+
+/// Called on Android when the app goes to the background or comes back. The process stays alive
+/// for a while in the background, and checking the cloud relay with nobody looking would use up
+/// its daily limit and the battery. So the last edits are sent, then syncing pauses.
+#[tauri::command]
+pub async fn set_app_visible(sync_state: State<'_, AppSyncState>, visible: bool) -> Result<(), String> {
+    let coordinator = sync_state.coordinator.clone();
+    let changes = sync_state.visibility_changes.clone();
+    let change = changes.fetch_add(1, Ordering::SeqCst) + 1;
+    if visible {
+        if coordinator.is_paused() {
+            coordinator.resume().await;
+        }
+    } else {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(tokio::time::Duration::from_secs(15)).await;
+            if changes.load(Ordering::SeqCst) != change {
+                return;
+            }
+            let _ = coordinator.trigger_sync(None).await;
+            if changes.load(Ordering::SeqCst) == change {
+                coordinator.pause().await;
+            }
+        });
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, Folder, StickyNote, Plus, Archive, Settings2, PanelLeft, Home, Link2, CornerDownLeft } from 'lucide-react';
+import { useBackButton } from '../utils/backButton';
 import { useWiki } from './WikiContext';
 import { wikiApi } from './api';
 import { WikiIcon } from './wikiUtils';
@@ -230,6 +231,8 @@ export const CommandPalette: React.FC<Props> = ({ onOpenBoard, onOpenElement, on
   };
 
   let lastSection = '';
+  useBackButton(true, close);
+
   return (
     <div className="gn-modal-backdrop gn-palette-backdrop" onMouseDown={close} onClick={(e) => e.stopPropagation()}>
       <div className="gn-modal gn-palette" onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKey} onWheel={(e) => e.stopPropagation()}>

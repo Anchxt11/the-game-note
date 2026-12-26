@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
@@ -18,6 +19,8 @@ pub struct AppSyncState {
     #[allow(dead_code)]
     pub discovery_handle: Mutex<Option<LanDiscoveryHandle>>,
     pub app_data_dir: PathBuf,
+    /// Counts app visibility changes, so a delayed pause can tell that the app came back.
+    pub visibility_changes: Arc<AtomicU64>,
     pub sync_keys: Arc<RwLock<Option<Arc<SyncKeys>>>>,
 }
 

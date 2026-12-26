@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Archive, Settings2, Bold, Italic, Heading2, Heading3, List, ListOrdered, Pin, PinOff, RefreshCw, StickyNote, BookOpen, ListTree } from 'lucide-react';
+import { X, Archive, Settings2, Bold, Italic, Heading2, Heading3, List, ListOrdered, Pin, PinOff, RefreshCw, StickyNote, SquarePlus, BookOpen, ListTree } from 'lucide-react';
 import { useWiki } from './WikiContext';
+import { useBackButton } from '../utils/backButton';
 import { wikiApi } from './api';
 import { PropertyEditor, TextInput } from './PropertyEditor';
 import { WikiIcon } from './wikiUtils';
@@ -12,7 +13,7 @@ import type { Backlink, EntryWithValues } from './types';
 const REVISION_IDLE_MS = 30_000;
 
 /** The entry page: a side panel on desktop, full screen on phones. */
-export const EntryPanel: React.FC = () => {
+export const EntryPanel: React.FC<{ onPlace: (entryId: string) => void }> = ({ onPlace }) => {
   const wiki = useWiki();
   const id = wiki.openEntryId;
   const data = id ? wiki.entries.get(id) : undefined;
@@ -72,6 +73,8 @@ export const EntryPanel: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [id, wiki.typesDialogOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useBackButton(!!id, () => wiki.openEntry(null));
+
   if (!id) return null;
   if (!data) {
     return (
@@ -122,6 +125,7 @@ export const EntryPanel: React.FC = () => {
           <button className="gn-icon-btn" title={entry.pinned ? 'Unpin' : 'Pin to the top of the wiki'} onClick={() => wiki.updateEntry(entry.id, { pinned: !entry.pinned })}>
             {entry.pinned ? <PinOff size={15} /> : <Pin size={15} />}
           </button>
+          <button className="gn-icon-btn" title="Place a card on the board" onClick={() => onPlace(entry.id)}><SquarePlus size={15} /></button>
           <button className="gn-icon-btn" title="Edit types and properties" onClick={() => wiki.setTypesDialogOpen(true, entry.type_id)}><Settings2 size={15} /></button>
           <button className="gn-icon-btn" title="Move to Archive" onClick={() => wiki.archiveEntry(entry.id)}><Archive size={15} /></button>
           <button className="gn-icon-btn" title="Close (Esc)" onClick={() => wiki.openEntry(null)}><X size={16} /></button>

@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Search, Settings2 } from 'lucide-react';
+import { isTouchPrimary } from '../utils/platform';
+import { useBackButton } from '../utils/backButton';
 import { useWiki } from './WikiContext';
 import { WikiIcon } from './wikiUtils';
 import type { EntryType } from './types';
@@ -61,7 +63,8 @@ export const NewEntryDialog: React.FC<Props> = ({ onCreated, onCancel }) => {
 
   useEffect(() => {
     setTemplateId(templates[0]?.id ?? null);
-    if (typeId) setTimeout(() => titleRef.current?.focus(), 0);
+    // On touch screens the keyboard would cover the types.
+    if (typeId && !isTouchPrimary()) setTimeout(() => titleRef.current?.focus(), 0);
   }, [typeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const create = async (pickedType?: string) => {
@@ -94,6 +97,8 @@ export const NewEntryDialog: React.FC<Props> = ({ onCreated, onCancel }) => {
     </button>
   );
 
+  useBackButton(true, onCancel);
+
   return (
     <div className="gn-modal-backdrop" onMouseDown={onCancel} onClick={(e) => e.stopPropagation()}>
       <div className="gn-modal gn-new-entry" onMouseDown={(e) => e.stopPropagation()} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') onCancel(); }}>
@@ -104,7 +109,7 @@ export const NewEntryDialog: React.FC<Props> = ({ onCreated, onCancel }) => {
         </div>
         <div className="gn-search-box">
           <Search size={14} />
-          <input autoFocus placeholder="Find a type…" value={query} onChange={(e) => setQuery(e.target.value)}
+          <input autoFocus={!isTouchPrimary()} placeholder="Find a type…" value={query} onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && filtered?.[0]) setTypeId(filtered[0].id); }} />
         </div>
         <div className="gn-type-list">

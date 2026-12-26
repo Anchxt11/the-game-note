@@ -314,6 +314,7 @@ pub fn run() {
                 server_handle: Mutex::new(server_handle),
                 discovery_handle: Mutex::new(discovery_handle),
                 app_data_dir: app_data_dir.clone(),
+                visibility_changes: Default::default(),
                 sync_keys: Arc::new(RwLock::new(sync_keys)),
             };
 
@@ -389,6 +390,7 @@ pub fn run() {
             commands::test_mailbox,
             commands::trigger_sync,
             commands::get_sync_status,
+            commands::set_app_visible,
             commands::export_sync_log,
             commands::update_board,
             commands::sync_forget_peer,

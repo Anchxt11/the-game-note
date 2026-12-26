@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import type { Element } from '../types';
+import { isTouchPrimary } from '../utils/platform';
 import { boxOf, decodeStrokes, strokePath } from './strokes';
 
 /** Canvas card for a drawing or a sketch. Double-click opens the matching editor. */
@@ -19,7 +20,7 @@ export const StrokeCard: React.FC<{ el: Element; inColumn: boolean }> = ({ el, i
           </React.Fragment>
         ))}
       </svg>
-      {!isDrawing && strokes.length === 0 && <div className="gn-sketch-hint">Double-click to sketch</div>}
+      {!isDrawing && strokes.length === 0 && <div className="gn-sketch-hint">{isTouchPrimary() ? 'Double-tap' : 'Double-click'} to sketch</div>}
     </div>
   );
 };
