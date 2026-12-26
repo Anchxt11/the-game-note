@@ -40,6 +40,8 @@ jobs:
           node-version: 22
           cache: npm
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: npm ci
       - run: npm run tauri build
       - uses: actions/upload-artifact@v7
@@ -61,6 +63,7 @@ jobs:
           New-Item $key -Force | Out-Null
           Set-ItemProperty $key -Name '*' -Value '--remote-debugging-port=9222'
       - name: Smoke test the installed app
+        timeout-minutes: 8
         run: |
           npm install --no-save --no-audit --no-fund playwright-core@1
           node scripts/windows-smoke.mjs

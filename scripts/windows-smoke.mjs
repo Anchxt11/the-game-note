@@ -11,7 +11,7 @@ const shots = 'smoke-screenshots';
 mkdirSync(shots, { recursive: true });
 
 const powershell = (script) =>
-  execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8' }).trim();
+  execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8', timeout: 60_000 }).trim();
 
 const NATIVE = `Add-Type -Name N -Namespace W -MemberDefinition '
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -83,6 +83,15 @@ async function until(what, check) {
 }
 
 let session;
+
+function fail(e) {
+  console.error(e);
+  try { desktopShot('failure'); } catch { /* the first error matters more */ }
+  session?.app.kill();
+  process.exit(1);
+}
+globalThis.setTimeout(() => fail(new Error('The smoke test took longer than 5 minutes')), 5 * 60_000);
+
 try {
   session = await launch();
   let { page } = session;
@@ -152,8 +161,5 @@ try {
   await quit(session);
   process.exit(0);
 } catch (e) {
-  console.error(e);
-  try { desktopShot('failure'); } catch { /* the first error matters more */ }
-  session?.app.kill();
-  process.exit(1);
+  fail(e);
 }
