@@ -3561,6 +3561,17 @@ export const Canvas: React.FC<CanvasProps> = ({
         } else if (item.elementType === 'image') {
           const aspectRatio = (item as any).imageAspect || ((item.origWidth && item.origHeight && item.origHeight > 0) ? (item.origWidth / item.origHeight) : (340 / 220));
           newHeight = Math.max(Math.round(newWidth / aspectRatio), 40);
+        } else if (item.elementType === 'entry') {
+          // Scale like an image: the corner follows whichever way you drag further, and
+          // the height follows the content (the cover keeps its 16:9 shape).
+          if (resizeDirection === 'se') {
+            const k = Math.abs(dx) >= Math.abs(dy)
+              ? (item.origWidth + dx) / item.origWidth
+              : (item.origHeight + dy) / Math.max(item.origHeight, 1);
+            newWidth = item.origWidth * k;
+          }
+          newWidth = Math.min(Math.max(newWidth, 180), 1200);
+          newHeight = item.origHeight;
         } else if (isStrokeCard(item.elementType)) {
           // Scale the strokes evenly. Small scribbles may stay small, unlike other cards.
           const smallest = Math.min(1, 24 / Math.max(item.origWidth, item.origHeight));
@@ -3581,7 +3592,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
         const elDiv = document.getElementById(`milanote-el-${elementId}`);
         const currentEl = elements.find((x) => x.id === elementId);
-        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
+        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || item.elementType === 'entry' || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
         if (elDiv) {
           elDiv.style.transform = `translate(${Math.round(item.origX)}px, ${Math.round(item.origY)}px)`;
           elDiv.style.width = `${newWidth}px`;
@@ -3967,6 +3978,10 @@ export const Canvas: React.FC<CanvasProps> = ({
         } else if (isStrokeCard(item.elementType)) {
           newWidth = dragRef.current.liveWidth ?? item.origWidth;
           newHeight = dragRef.current.liveHeight ?? item.origHeight;
+        } else if (item.elementType === 'entry') {
+          // Height follows the content; store what is on screen.
+          const finalDom = document.getElementById(`milanote-el-${item.id}`);
+          newHeight = finalDom ? finalDom.offsetHeight : item.origHeight;
         }
 
         const updates: ElementPositionUpdate[] = [{ id: item.id, x: item.origX, y: item.origY, width: newWidth, height: newHeight, z_index: item.zIndex }];
@@ -3996,7 +4011,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         onUpdateElementPositions(updates);
         const elDiv = document.getElementById(`milanote-el-${item.id}`);
         const currentEl = elements.find((x) => x.id === item.id);
-        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
+        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || item.elementType === 'entry' || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
         if (elDiv) {
           elDiv.style.transform = `translate(${Math.round(item.origX)}px, ${Math.round(item.origY)}px)`;
           elDiv.style.width = `${newWidth}px`;
