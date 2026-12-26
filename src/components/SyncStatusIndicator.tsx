@@ -2,7 +2,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from
 import { RefreshCw, Settings as SettingsIcon, ChevronDown, Smartphone } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { syncService, SyncStatus } from '../services/ipc';
-import { SyncPortal, useEscapeKey, formatLastSynced, getSyncSummary, transportLabel } from './sync/SyncUi';
+import { SyncPortal, useEscapeKey, formatLastSynced, getSyncNotice, getSyncSummary, transportLabel } from './sync/SyncUi';
 
 interface SyncStatusIndicatorProps {
   onOpenSettings: () => void;
@@ -106,7 +106,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     setIsSyncing(true);
     try {
       await syncService.clearInactivePeers().catch(() => {});
-      await syncService.triggerSync();
+      await syncService.triggerSync('force');
       await fetchStatus();
     } catch (err) {
       console.error('Manual sync failed:', err);
@@ -116,6 +116,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   };
 
   const summary = getSyncSummary(status, isSyncing);
+  const notice = getSyncNotice(status);
   const peers = status?.peers || [];
   const hasOfflinePeers = peers.some((p) => !p.active_transport);
 
@@ -168,9 +169,9 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
               </span>
             </div>
 
-            {status?.last_error && (
+            {notice && (
               <div style={{ padding: '10px 14px 0' }}>
-                <div className="gn-sync-notice error">{status.last_error}</div>
+                <div className={`gn-sync-notice ${notice.tone}`}>{notice.text}</div>
               </div>
             )}
 

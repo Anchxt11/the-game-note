@@ -12,7 +12,7 @@ use crate::sync::cursors::{self, CursorDirection};
 use crate::sync::engine::{sync_with_peer, SyncStats};
 use crate::storage::{is_valid_file_id, FileStorage};
 use crate::transport::client::HttpClient;
-use crate::transport::mailbox::{sync_with_mailbox, MailboxClient, MailboxSyncStats};
+use crate::transport::mailbox::{pull_from_mailbox, push_to_mailbox, MailboxClient, MailboxSyncStats};
 use crate::transport::{Transport, TransportKind};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,6 +58,73 @@ pub struct SyncStatus {
     pub pending_local_changes: i64,
     pub last_error: Option<String>,
     pub peers: Vec<PeerSyncStatus>,
+    /// Set (unix ms) while cloud sync waits for Cloudflare's free daily limit to reset.
+    #[serde(default)]
+    pub cloud_limit_reset_at: Option<i64>,
+}
+
+// Every mailbox request counts towards Cloudflare's free allowance (100,000 a day, shared by all
+// devices on the relay). Changes normally arrive through live events within moments; the checks
+// below only catch what those miss. A device left open costs about 360 requests an hour.
+
+/// Safety check for missed changes while the live event stream is connected.
+const MAILBOX_CHECK_LIVE_MS: i64 = 10 * 1000;
+/// The same check while the live stream is down and checks are the only way to get changes.
+const MAILBOX_CHECK_OFFLINE_MS: i64 = 4 * 1000;
+/// Minimum gap between checks caused by focusing or resuming the app.
+const MAILBOX_CHECK_FOCUS_MS: i64 = 2 * 1000;
+/// Minimum gap between uploads, so that a burst of edits becomes one batch.
+const MAILBOX_PUSH_GAP_MS: i64 = 2 * 1000;
+/// Longest wait after repeated errors, so that sync recovers soon after the network returns.
+const MAILBOX_MAX_RETRY_SECS: u64 = 30;
+/// Minimum gap between acks (they only let the mailbox drop old batches).
+const MAILBOX_ACK_GAP_MS: i64 = 5 * 60 * 1000;
+const MAILBOX_PAGE: u32 = 2000;
+
+/// Why the mailbox is being contacted, which decides whether to look for remote changes.
+/// Local changes are uploaded in every case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailboxCheck {
+    /// Background tick or local edit: look for remote changes only when the safety check is due.
+    IfDue,
+    /// App focused or resumed: look unless that happened moments ago.
+    Refresh,
+    /// The user asked: always look, even while backing off.
+    Force,
+}
+
+/// When the mailbox was last contacted and when it may be contacted again. Wall-clock times
+/// (unix ms), because a monotonic clock stands still while a laptop sleeps.
+#[derive(Debug, Clone, Default)]
+struct MailboxSchedule {
+    last_pull_at: i64,
+    last_push_at: i64,
+    last_ack_at: i64,
+    acked_seq: u64,
+    /// A check failed or was held back, so the next allowed cycle must look for remote changes.
+    pull_missed: bool,
+    retry_at: i64,
+    daily_limit_reached: bool,
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// Whether `gap` ms went by since `since`. A clock that was set back counts as elapsed.
+fn elapsed(now: i64, since: i64, gap: i64) -> bool {
+    now < since || now - since >= gap
+}
+
+/// 2s, 4s, 8s ... up to `MAILBOX_MAX_RETRY_SECS`.
+fn retry_delay_secs(failures: u32) -> u64 {
+    (1u64 << failures.min(9)).min(MAILBOX_MAX_RETRY_SECS)
+}
+
+/// Cloudflare resets the free daily limits at 00:00 UTC.
+fn next_daily_reset_ms(now: i64) -> i64 {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    (now.div_euclid(DAY_MS) + 1) * DAY_MS
 }
 
 fn is_valid_site_id(id: &str) -> bool {
@@ -80,6 +147,9 @@ pub struct SyncCoordinator {
     state: Arc<RwLock<String>>,
     mailbox_url: Arc<RwLock<Option<String>>>,
     mailbox_lock: Arc<Mutex<()>>,
+    mailbox_schedule: Arc<RwLock<MailboxSchedule>>,
+    mailbox_live: Arc<AtomicBool>,
+    mailbox_push_queued: Arc<AtomicBool>,
     mailbox_runtime: Arc<RwLock<PeerRuntimeState>>,
     storage: Arc<RwLock<Option<Arc<FileStorage>>>>,
     lan_enabled: Arc<AtomicBool>,
@@ -126,6 +196,9 @@ impl SyncCoordinator {
             state: Arc::new(RwLock::new("idle".to_string())),
             mailbox_url: Arc::new(RwLock::new(mailbox_url)),
             mailbox_lock: Arc::new(Mutex::new(())),
+            mailbox_schedule: Arc::new(RwLock::new(MailboxSchedule::default())),
+            mailbox_live: Arc::new(AtomicBool::new(false)),
+            mailbox_push_queued: Arc::new(AtomicBool::new(false)),
             mailbox_runtime: Arc::new(RwLock::new(PeerRuntimeState::default())),
             storage: Arc::new(RwLock::new(storage)),
             lan_enabled: Arc::new(AtomicBool::new(true)),
@@ -150,59 +223,250 @@ impl SyncCoordinator {
     }
 
     pub async fn set_mailbox_url(&self, url: Option<String>) {
-        let mut m = self.mailbox_url.write().await;
-        *m = url;
+        {
+            let mut m = self.mailbox_url.write().await;
+            if *m == url {
+                return;
+            }
+            *m = url;
+        }
+        // Errors, waits and acks belong to the previous mailbox.
+        *self.mailbox_schedule.write().await = MailboxSchedule::default();
+        *self.mailbox_runtime.write().await = PeerRuntimeState::default();
     }
 
     pub async fn get_mailbox_url(&self) -> Option<String> {
         self.mailbox_url.read().await.clone()
     }
 
-    pub async fn sync_mailbox_cycle(&self) -> Result<MailboxSyncStats> {
+    /// Client for the configured mailbox, or `None` when cloud sync is off or not set up.
+    async fn mailbox_client(&self) -> Option<MailboxClient> {
+        let url = self.get_mailbox_url().await.filter(|u| !u.is_empty())?;
+        let keys = self.sync_keys.read().await.clone()?;
+        let local_site_id = hex::encode(self.db.get_site_id().ok()?);
+        Some(MailboxClient::new(url, local_site_id, keys))
+    }
+
+    /// Uploads local changes and, when `check` calls for it, fetches remote ones.
+    /// Makes no request at all when there is nothing to upload and no check is due.
+    pub async fn sync_mailbox_cycle(&self, check: MailboxCheck) -> Result<MailboxSyncStats> {
         let _guard = self.mailbox_lock.lock().await;
-
-        let mailbox_url = match self.get_mailbox_url().await {
-            Some(u) if !u.is_empty() => u,
-            _ => return Ok(MailboxSyncStats::default()),
+        let Some(client) = self.mailbox_client().await else {
+            return Ok(MailboxSyncStats::default());
         };
 
-        let sync_keys = match self.sync_keys.read().await.clone() {
-            Some(k) => k,
-            None => return Ok(MailboxSyncStats::default()),
+        let now = now_ms();
+        let (pull, push) = {
+            let sched = self.mailbox_schedule.read().await;
+            let forced = check == MailboxCheck::Force;
+            if !forced && now < sched.retry_at {
+                return Ok(MailboxSyncStats::default());
+            }
+            let gap = match check {
+                MailboxCheck::Force => 0,
+                MailboxCheck::Refresh => MAILBOX_CHECK_FOCUS_MS,
+                MailboxCheck::IfDue if self.mailbox_live.load(Ordering::SeqCst) => MAILBOX_CHECK_LIVE_MS,
+                MailboxCheck::IfDue => MAILBOX_CHECK_OFFLINE_MS,
+            };
+            (
+                sched.pull_missed || elapsed(now, sched.last_pull_at, gap),
+                // Changes held back here are sent by `push_edits_to_mailbox` once the gap is over.
+                forced || elapsed(now, sched.last_push_at, MAILBOX_PUSH_GAP_MS),
+            )
         };
 
-        let local_site_id = hex::encode(self.db.get_site_id()?);
-        let client = MailboxClient::new(mailbox_url.clone(), local_site_id, sync_keys);
+        self.run_mailbox_cycle(&client, pull, push).await
+    }
 
-        match sync_with_mailbox(&self.db, &client, 2000).await {
-            Ok(stats) => {
-                let now = chrono::Utc::now().timestamp_millis();
+    /// Follows up a live event: fetches the announced batch unless this device already has it,
+    /// which is the case for its own uploads.
+    async fn sync_mailbox_event(&self, seq: u64) -> Result<MailboxSyncStats> {
+        let _guard = self.mailbox_lock.lock().await;
+        let Some(client) = self.mailbox_client().await else {
+            return Ok(MailboxSyncStats::default());
+        };
+        let have = {
+            let conn = self.db.conn();
+            cursors::get_cursor(&conn, "mailbox", CursorDirection::Pull)? as u64
+        };
+        if seq <= have {
+            return Ok(MailboxSyncStats::default());
+        }
+        {
+            let mut sched = self.mailbox_schedule.write().await;
+            if now_ms() < sched.retry_at {
+                sched.pull_missed = true;
+                return Ok(MailboxSyncStats::default());
+            }
+        }
+        self.run_mailbox_cycle(&client, true, false).await
+    }
+
+    /// Runs the requested steps and records the outcome. The caller holds `mailbox_lock`.
+    async fn run_mailbox_cycle(
+        &self,
+        client: &MailboxClient,
+        pull: bool,
+        push: bool,
+    ) -> Result<MailboxSyncStats> {
+        let mut stats = MailboxSyncStats::default();
+        let result: Result<()> = async {
+            if pull {
+                stats = pull_from_mailbox(&self.db, client, MAILBOX_PAGE).await?;
+                let mut sched = self.mailbox_schedule.write().await;
+                sched.last_pull_at = now_ms();
+                sched.pull_missed = false;
+            }
+            if push {
+                let pushed = push_to_mailbox(&self.db, client, MAILBOX_PAGE).await?;
+                stats.rows_pushed = pushed.rows_pushed;
+                stats.push_db_version = pushed.push_db_version;
+                stats.pull_seq = pushed.pull_seq;
+                if pushed.rows_pushed > 0 {
+                    self.mailbox_schedule.write().await.last_push_at = now_ms();
+                }
+            }
+            Ok(())
+        }
+        .await;
+
+        // Changes that arrived before a later step failed are already stored: show them.
+        if stats.rows_pulled > 0 {
+            let cb = self.on_change_applied.read().await.clone();
+            if let Some(cb) = cb {
+                cb();
+            }
+        }
+
+        if let Err(e) = result {
+            self.record_mailbox_error(&e).await;
+            return Err(e);
+        }
+
+        // Without a request nothing was learned about the mailbox, so leave its status alone.
+        if pull || stats.rows_pushed > 0 {
+            {
                 let mut runtime = self.mailbox_runtime.write().await;
-                runtime.last_working_endpoint = Some(mailbox_url);
-                runtime.last_synced_at = Some(now);
+                runtime.last_working_endpoint = Some(client.base_url().to_string());
+                runtime.last_synced_at = Some(now_ms());
                 runtime.last_error = None;
                 runtime.active_transport = Some(TransportKind::Mailbox);
                 runtime.consecutive_failures = 0;
-                runtime.next_retry_at = None;
-
-                if stats.rows_pulled > 0 {
-                    let cb = self.on_change_applied.read().await.clone();
-                    if let Some(cb) = cb {
-                        cb();
-                    }
-                }
-
-                Ok(stats)
             }
-            Err(e) => {
-                let mut runtime = self.mailbox_runtime.write().await;
-                runtime.last_error = Some(e.to_string());
-                runtime.consecutive_failures += 1;
-                let backoff_secs = (1u64 << runtime.consecutive_failures.min(6)).min(60);
-                runtime.next_retry_at = Some(Instant::now() + Duration::from_secs(backoff_secs));
-                Err(e)
+            {
+                let mut sched = self.mailbox_schedule.write().await;
+                sched.retry_at = 0;
+                sched.daily_limit_reached = false;
+            }
+            self.ack_mailbox_if_due(client, stats.pull_seq).await;
+        }
+
+        Ok(stats)
+    }
+
+    async fn record_mailbox_error(&self, e: &AppError) {
+        let failures = {
+            let mut runtime = self.mailbox_runtime.write().await;
+            runtime.last_error = Some(e.to_string());
+            runtime.active_transport = None;
+            runtime.consecutive_failures += 1;
+            runtime.consecutive_failures
+        };
+        let now = now_ms();
+        let mut sched = self.mailbox_schedule.write().await;
+        // Check again as soon as the wait is over, which also clears the error once it works.
+        sched.pull_missed = true;
+        sched.daily_limit_reached = matches!(e, AppError::CloudLimitReached);
+        sched.retry_at = if sched.daily_limit_reached {
+            next_daily_reset_ms(now)
+        } else {
+            now + retry_delay_secs(failures) as i64 * 1000
+        };
+    }
+
+    /// Best-effort and rare: a late ack only means the mailbox keeps old batches a little longer.
+    async fn ack_mailbox_if_due(&self, client: &MailboxClient, seq: u64) {
+        let now = now_ms();
+        {
+            let mut sched = self.mailbox_schedule.write().await;
+            if seq <= sched.acked_seq || !elapsed(now, sched.last_ack_at, MAILBOX_ACK_GAP_MS) {
+                return;
+            }
+            sched.last_ack_at = now;
+        }
+        if client.ack(seq).await.is_ok() {
+            self.mailbox_schedule.write().await.acked_seq = seq;
+        }
+    }
+
+    /// Keeps the live event stream open for as long as the app runs, fetching changes the moment
+    /// the mailbox announces them. `on_update` is called after each attempt to sync.
+    pub async fn run_mailbox_listener<F: Fn()>(&self, on_update: F) {
+        use futures_util::StreamExt;
+        const TICK: Duration = Duration::from_secs(2);
+        let mut failures = 0u32;
+
+        loop {
+            let config = self.mailbox_config().await;
+            let waiting = now_ms() < self.mailbox_schedule.read().await.retry_at;
+            let client = self.mailbox_client().await;
+            let Some(client) = client.filter(|_| !waiting && !self.is_paused()) else {
+                tokio::time::sleep(TICK).await;
+                continue;
+            };
+
+            let connected_at = Instant::now();
+            match client.connect_events().await {
+                Ok(mut events) => {
+                    self.mailbox_live.store(true, Ordering::SeqCst);
+                    // Catch up on whatever was announced while the stream was down.
+                    self.mailbox_schedule.write().await.pull_missed = true;
+                    let _ = self.sync_mailbox_cycle(MailboxCheck::IfDue).await;
+                    on_update();
+
+                    loop {
+                        tokio::select! {
+                            event = events.next() => match event {
+                                Some(seq) => {
+                                    let _ = self.sync_mailbox_event(seq).await;
+                                    on_update();
+                                }
+                                None => break,
+                            },
+                            _ = tokio::time::sleep(TICK) => {
+                                if self.mailbox_config().await != config {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    self.mailbox_live.store(false, Ordering::SeqCst);
+                }
+                Err(crate::transport::TransportError::DailyLimitReached) => {
+                    let _guard = self.mailbox_lock.lock().await;
+                    self.record_mailbox_error(&AppError::CloudLimitReached).await;
+                    on_update();
+                }
+                Err(e) => log::debug!("Mailbox live events unavailable: {}", e),
+            }
+
+            // A connection that keeps dropping must not turn into constant reconnecting.
+            failures = if connected_at.elapsed() >= Duration::from_secs(60) { 0 } else { failures + 1 };
+            let retry_at = Instant::now() + Duration::from_secs(retry_delay_secs(failures));
+            while Instant::now() < retry_at {
+                tokio::time::sleep(TICK).await;
+                if self.mailbox_config().await != config {
+                    failures = 0;
+                    break;
+                }
             }
         }
+    }
+
+    /// Identifies the current mailbox and key, to notice when the user changes either.
+    async fn mailbox_config(&self) -> (Option<String>, Option<String>) {
+        let token = self.sync_keys.read().await.as_ref().map(|k| k.mailbox_token_hex());
+        (self.get_mailbox_url().await, token)
     }
 
     pub async fn set_on_change_applied<F: Fn() + Send + Sync + 'static>(&self, cb: F) {
@@ -262,11 +526,21 @@ impl SyncCoordinator {
         &self,
         target_peer_id: Option<&str>,
     ) -> Result<Vec<(String, SyncStats)>> {
+        self.trigger_sync_with(target_peer_id, MailboxCheck::IfDue).await
+    }
+
+    /// Like `trigger_sync`, with control over whether the cloud mailbox is checked.
+    pub async fn trigger_sync_with(
+        &self,
+        target_peer_id: Option<&str>,
+        check: MailboxCheck,
+    ) -> Result<Vec<(String, SyncStats)>> {
         if self.is_paused() {
             return Ok(Vec::new());
         }
 
-        {
+        // Only show "syncing" when somebody asked for it, not on every background tick.
+        if check != MailboxCheck::IfDue {
             let mut s = self.state.write().await;
             *s = "syncing".to_string();
         }
@@ -276,7 +550,7 @@ impl SyncCoordinator {
 
         // 1. Sync with Mailbox first (fastest, ~30ms cloud roundtrip)
         if target_peer_id.is_none() || target_peer_id == Some("mailbox") {
-            if let Ok(m_stats) = self.sync_mailbox_cycle().await {
+            if let Ok(m_stats) = self.sync_mailbox_cycle(check).await {
                 if m_stats.rows_pulled > 0 || m_stats.rows_pushed > 0 {
                     results.push((
                         "mailbox".to_string(),
@@ -311,7 +585,7 @@ impl SyncCoordinator {
             }
         }
 
-        {
+        if check != MailboxCheck::IfDue {
             let mut s = self.state.write().await;
             *s = "idle".to_string();
         }
@@ -624,6 +898,10 @@ impl SyncCoordinator {
         let state = { self.state.read().await.clone() };
         let mailbox_url = { self.mailbox_url.read().await.clone() };
         let m_runtime = { self.mailbox_runtime.read().await.clone() };
+        let cloud_limit_reset_at = {
+            let sched = self.mailbox_schedule.read().await;
+            sched.daily_limit_reached.then_some(sched.retry_at)
+        };
 
         let local_db_version = self.db.get_db_version().unwrap_or(0);
         let mut peer_statuses = Vec::new();
@@ -771,6 +1049,7 @@ impl SyncCoordinator {
             pending_local_changes,
             last_error: top_level_error,
             peers: peer_statuses,
+            cloud_limit_reset_at,
         })
     }
 
@@ -1035,6 +1314,31 @@ impl SyncCoordinator {
         if self.is_paused() {
             return;
         }
+        let _ = tokio::join!(
+            self.push_edits_to_mailbox(),
+            self.fast_push_to_lan_peers()
+        );
+    }
+
+    /// Uploads an edit at once, or as soon as the gap since the last upload is over. Edits made
+    /// during that wait go out in the same batch.
+    async fn push_edits_to_mailbox(&self) {
+        let since_last = now_ms() - self.mailbox_schedule.read().await.last_push_at;
+        if (0..MAILBOX_PUSH_GAP_MS).contains(&since_last) {
+            if self.mailbox_push_queued.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis((MAILBOX_PUSH_GAP_MS - since_last) as u64)).await;
+            // Cleared before uploading, so that an edit made during the upload queues another one.
+            self.mailbox_push_queued.store(false, Ordering::SeqCst);
+        }
+        let _ = self.sync_mailbox_cycle(MailboxCheck::IfDue).await;
+    }
+
+    async fn fast_push_to_lan_peers(&self) {
+        if !self.is_lan_enabled() {
+            return;
+        }
 
         let local_site_id = match self.db.get_site_id() {
             Ok(s) => s,
@@ -1043,27 +1347,6 @@ impl SyncCoordinator {
         let local_site_id_hex = hex::encode(&local_site_id);
         let sync_keys = { self.sync_keys.read().await.clone() };
         let auth_token = { self.auth_token.read().await.clone() };
-
-        // 1. Fast push to Mailbox if configured
-        if let Some(ref m_url) = *self.mailbox_url.read().await {
-            if !m_url.is_empty() {
-                if let Some(ref keys) = sync_keys {
-                    let m_url = m_url.clone();
-                    let keys = keys.clone();
-                    let db = self.db.clone();
-                    let local_site_id_hex = local_site_id_hex.clone();
-                    tokio::spawn(async move {
-                        let client = MailboxClient::new(m_url, local_site_id_hex, keys);
-                        let _ = sync_with_mailbox(&db, &client, 2000).await;
-                    });
-                }
-            }
-        }
-
-        // 2. Fast push to LAN peers
-        if !self.is_lan_enabled() {
-            return;
-        }
 
         let peers = { self.peers.read().await.clone() };
         if peers.is_empty() {
@@ -1146,5 +1429,18 @@ impl SyncCoordinator {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_limit_resets_at_next_utc_midnight() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis();
+        let reset = at("2026-12-26T00:00:00Z");
+        assert_eq!(next_daily_reset_ms(at("2026-12-25T11:30:00Z")), reset);
+        assert_eq!(next_daily_reset_ms(at("2026-12-25T00:00:00Z")), reset);
     }
 }

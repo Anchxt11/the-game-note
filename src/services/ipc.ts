@@ -242,6 +242,8 @@ export interface SyncStatus {
   pending_local_changes: number;
   last_error: string | null;
   peers: PeerSyncStatus[];
+  /** Unix ms; set while cloud sync waits for Cloudflare's free daily limit to reset. */
+  cloud_limit_reset_at: number | null;
 }
 
 export interface StartPairingResponse {
@@ -288,8 +290,13 @@ export const syncService = {
   testMailbox: async (url: string): Promise<{ status: string; latest_seq: number; devices_count: number }> => {
     return await invoke('test_mailbox', { url });
   },
-  triggerSync: async (peerId?: string): Promise<any> => {
-    return await invoke('trigger_sync', { peerId: peerId || null });
+  /**
+   * Uploads local changes and syncs Wi-Fi peers. The cloud relay has a daily request limit, so it is
+   * only checked for remote changes when due; 'refresh' (app focused) checks right away
+   * and 'force' (the user asked) always checks.
+   */
+  triggerSync: async (mode: 'auto' | 'refresh' | 'force' = 'auto'): Promise<any> => {
+    return await invoke('trigger_sync', { peerId: null, mode });
   },
   getStatus: async (): Promise<SyncStatus> => {
     return await invoke<SyncStatus>('get_sync_status');

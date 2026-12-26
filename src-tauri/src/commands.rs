@@ -5,7 +5,7 @@ use milanote_core::pairing::{
     generate_sync_secret, PairingPayload, PAIRING_VERSION,
 };
 use milanote_core::sync::config::{KeyStore, SyncConfig};
-use milanote_core::sync::coordinator::{EndpointConfig, PeerConfig, SyncStatus};
+use milanote_core::sync::coordinator::{EndpointConfig, MailboxCheck, PeerConfig, SyncStatus};
 use milanote_core::sync::engine::SyncStats;
 use milanote_core::transport::client::HttpClient;
 use milanote_core::transport::{PeerHealth, Transport, TransportKind};
@@ -467,7 +467,7 @@ pub async fn complete_pairing(
     let app_handle = app.clone();
     let app_data_dir = sync_state.app_data_dir.clone();
     tauri::async_runtime::spawn(async move {
-        if let Ok(results) = coordinator.trigger_sync(None).await {
+        if let Ok(results) = coordinator.trigger_sync_with(None, MailboxCheck::Force).await {
             let updated_peers = coordinator.get_peers().await;
             let mut config = SyncConfig::load_or_default(&app_data_dir);
             if config.peers != updated_peers {
@@ -552,10 +552,16 @@ pub async fn trigger_sync(
     app: AppHandle,
     sync_state: State<'_, AppSyncState>,
     peer_id: Option<String>,
+    mode: Option<String>,
 ) -> Result<Vec<(String, SyncStats)>, String> {
+    let check = match mode.as_deref() {
+        Some("force") => MailboxCheck::Force,
+        Some("refresh") => MailboxCheck::Refresh,
+        _ => MailboxCheck::IfDue,
+    };
     let results = sync_state
         .coordinator
-        .trigger_sync(peer_id.as_deref())
+        .trigger_sync_with(peer_id.as_deref(), check)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -570,8 +576,10 @@ pub async fn trigger_sync(
         let _ = app.emit("sync-status-changed", &status);
     }
 
-    // Always emit sync-applied so that any pending/merged changes are immediately reflected in the UI
-    let _ = app.emit("sync-applied", ());
+    // Reload the UI only when something arrived; a reload on every call would feed back into sync.
+    if results.iter().any(|(_, s)| s.rows_pulled > 0) {
+        let _ = app.emit("sync-applied", ());
+    }
 
     Ok(results)
 }

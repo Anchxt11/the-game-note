@@ -44,6 +44,9 @@ pub enum TransportError {
     SchemaMismatch(String),
     #[error("Rate limited, retry after {retry_after_secs}s")]
     RateLimited { retry_after_secs: u64 },
+    /// The Cloudflare account used up its free daily allowance (resets at 00:00 UTC).
+    #[error("Cloudflare free daily limit reached")]
+    DailyLimitReached,
     #[error("Payload too large: {0}")]
     PayloadTooLarge(String),
     #[error("Corrupt payload: {0}")]
