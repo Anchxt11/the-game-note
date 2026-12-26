@@ -33,7 +33,18 @@ export const EntryCard: React.FC<Props> = ({ el, isEditing, onSetEditingElement 
     }
   }, [isEditing, entryId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const cover = useImageRef(data?.entry.image_ref);
+  // The cover image, or else the first image property (a Portrait, an Icon…).
+  const coverRef = (() => {
+    if (!data) return null;
+    if (data.entry.image_ref) return data.entry.image_ref;
+    for (const f of wiki.fieldsForType(data.entry.type_id)) {
+      if (f.kind !== 'image') continue;
+      const v = data.values.find((x) => x.field_id === f.id)?.value;
+      if (typeof v === 'string' && v) return v;
+    }
+    return null;
+  })();
+  const cover = useImageRef(coverRef);
 
   if (!data) {
     return (
@@ -58,7 +69,7 @@ export const EntryCard: React.FC<Props> = ({ el, isEditing, onSetEditingElement 
 
   return (
     <div className="gn-entry-card-wrap" onDoubleClick={(e) => { e.stopPropagation(); wiki.openEntry(entry.id); }}>
-    {entry.image_ref && (
+    {coverRef && (
       <div className="gn-entry-card-cover">
         {cover.src && !cover.error
           ? <img src={cover.src} alt="" draggable={false} />
