@@ -683,8 +683,31 @@ body, html, #root {
   opacity: 1 !important;
   /* The white ring thickens the border: a hairline flickers between grey and white on a tilt. */
   box-shadow: 0 0 0 1px #ffffff, 0 14px 28px rgba(0, 0, 0, 0.5), 0 3px 8px rgba(0, 0, 0, 0.3) !important;
+}
+
+/* Holds copies of the cards being moved. Text settings match .canvas-plane. */
+.drag-ghost-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: geometricPrecision;
+}
+
+.drag-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
   will-change: transform;
-  transform-origin: center center !important;
+}
+
+.drag-ghost-scale {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
 }
 
 .milanote-card.drag-settle-animation,

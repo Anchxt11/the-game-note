@@ -52,6 +52,7 @@ import {
   RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
+import { createDragGhosts } from '../utils/dragGhosts';
 import { imageCache } from '../services/imageCache';
 import { useImagePreview } from '../services/imagePreview';
 import { BoardIconRenderer, getBoardThemeForTitle } from '../utils/boardIconUtils';
@@ -2968,6 +2969,14 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   }, [columns, getColumnChildren, elements, isHoveringUnsorted, onOpenUnsortedDrawer, onMoveElementToBoard, onOpenBoard, onSetHoveringTrash, screenToCanvas, setDropInsertIndex]);
 
+  const ghostLayerRef = useRef<HTMLDivElement>(null);
+  const [dragGhosts] = useState(createDragGhosts);
+  // Every way a drag can end resets activeDragId, and this runs before the next paint.
+  useLayoutEffect(() => {
+    if (!activeDragId) dragGhosts.clear();
+  }, [activeDragId, dragGhosts]);
+  useEffect(() => () => dragGhosts.clear(), [dragGhosts]);
+
   const startDragRafLoop = useCallback(() => {
     if (dragRafRef.current !== null) return;
 
@@ -3027,11 +3036,13 @@ export const Canvas: React.FC<CanvasProps> = ({
             const newY = item.origY + drag.currentDy;
             item.currentX = newX;
             item.currentY = newY;
-            const animTransform = isDesktop
-              ? `translate(${newX}px, ${newY}px) rotate(${tiltDeg}deg)`
-              : `translate(${newX}px, ${newY}px)`;
-            elDiv.style.transform = animTransform;
-            elDiv.style.transformOrigin = 'center center';
+            // Not tilted: the lines follow this box, and only its copy is seen.
+            elDiv.style.transform = `translate(${newX}px, ${newY}px)`;
+            if (ghostLayerRef.current && elDiv.classList.contains('dragging')) {
+              const p = panRef.current;
+              const s = scaleRef.current;
+              dragGhosts.move(ghostLayerRef.current, item.id, elDiv, newX * s + p.x, newY * s + p.y, s, Number(tiltDeg));
+            }
           }
         }
       });
@@ -3047,7 +3058,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     };
 
     dragRafRef.current = requestAnimationFrame(tick);
-  }, [canvasToScreen, screenToCanvas, checkDragTargets, scale, lineElements, redrawLines]);
+  }, [canvasToScreen, screenToCanvas, checkDragTargets, scale, lineElements, redrawLines, dragGhosts]);
 
   const handleMouseMove = useCallback((e: MouseEvent | PointerEvent) => {
     const ptr = e as PointerEvent;
@@ -5643,14 +5654,10 @@ export const Canvas: React.FC<CanvasProps> = ({
       const dragItem = isDragging ? dragRef.current?.dragGroup.find(g => g.id === el.id) : null;
       const posX = (dragItem && dragItem.currentX !== undefined) ? dragItem.currentX : el.x;
       const posY = (dragItem && dragItem.currentY !== undefined) ? dragItem.currentY : el.y;
-      const isDesktop = !isTouchPrimary() && !isPhoneScreen();
-      const tiltDeg = (isDragging && isDesktop) ? (dragRef.current?.currentTilt || 0).toFixed(3) : '0';
       const colTransform = isThisResizing
         ? `translate(${Math.round(el.x)}px, ${Math.round(el.y)}px)`
         : (isDragging
-            ? (isDesktop
-                ? `translate(${posX}px, ${posY}px) rotate(${tiltDeg}deg)`
-                : `translate(${Math.round(posX)}px, ${Math.round(posY)}px)`)
+            ? `translate(${posX}px, ${posY}px)`
             : `translate(${Math.round(el.x)}px, ${Math.round(el.y)}px)`);
       return (
         <div
@@ -5869,12 +5876,8 @@ export const Canvas: React.FC<CanvasProps> = ({
       const dragItem = isDragging ? dragRef.current?.dragGroup.find(g => g.id === el.id) : null;
       const posX = (dragItem && dragItem.currentX !== undefined) ? dragItem.currentX : el.x;
       const posY = (dragItem && dragItem.currentY !== undefined) ? dragItem.currentY : el.y;
-      const isDesktop = !isTouchPrimary() && !isPhoneScreen();
-      const tiltDeg = (isDragging && isDesktop) ? (dragRef.current?.currentTilt || 0).toFixed(3) : '0';
       const boardTransform = isDragging
-        ? (isDesktop
-            ? `translate(${posX}px, ${posY}px) rotate(${tiltDeg}deg)`
-            : `translate(${Math.round(posX)}px, ${Math.round(posY)}px)`)
+        ? `translate(${posX}px, ${posY}px)`
         : `translate(${Math.round(posX)}px, ${Math.round(posY)}px)`;
       return (
         <div
@@ -6039,14 +6042,10 @@ export const Canvas: React.FC<CanvasProps> = ({
     const dragItem = isDragging ? dragRef.current?.dragGroup.find(g => g.id === el.id) : null;
     const posX = (dragItem && dragItem.currentX !== undefined) ? dragItem.currentX : el.x;
     const posY = (dragItem && dragItem.currentY !== undefined) ? dragItem.currentY : el.y;
-    const isDesktop = !isTouchPrimary() && !isPhoneScreen();
-    const tiltDeg = (isDragging && isDesktop) ? (dragRef.current?.currentTilt || 0).toFixed(3) : '0';
     const cardTransform = isThisResizing
       ? `translate(${Math.round(el.x)}px, ${Math.round(el.y)}px)`
       : (isDragging
-          ? (isDesktop
-              ? `translate(${posX}px, ${posY}px) rotate(${tiltDeg}deg)`
-              : `translate(${Math.round(posX)}px, ${Math.round(posY)}px)`)
+            ? `translate(${posX}px, ${posY}px)`
           : `translate(${Math.round(el.x)}px, ${Math.round(el.y)}px)`);
     const beingDrawn = drawing?.element?.id === el.id;
     const pointerHandlers = {
@@ -6675,6 +6674,9 @@ export const Canvas: React.FC<CanvasProps> = ({
           );
         })}</LiveLayer>
       </div>
+
+      {/* COPIES OF THE CARDS BEING MOVED (see dragGhosts.ts) */}
+      <div ref={ghostLayerRef} className="drag-ghost-layer" />
 
       {/* FLOATING INLINE COMMENT BUBBLE */}
       {activeInlineComment && (() => {
