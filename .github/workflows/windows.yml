@@ -1,0 +1,91 @@
+name: Windows
+
+# Tests the app on Windows and builds the installer. The installer is kept as a build artifact,
+# and is attached to the GitHub release when one is published.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-tests:
+    name: Core tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      # The skipped test talks to the live Cloudflare relay.
+      - run: cargo test --locked -p milanote-core -- --skip test_mailbox_live_roundtrip
+
+  installer:
+    name: Installer and smoke test
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: npm ci
+      - run: npm run tauri build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GameNote-windows-installer
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      - name: Install the app silently
+        shell: pwsh
+        run: |
+          $setup = Get-Item target/release/bundle/nsis/*-setup.exe
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA/GameNote" -Filter *.exe | Where-Object Name -ne 'uninstall.exe'
+          if (-not $exe) { throw 'The installed app was not found' }
+          "APP_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+          # Opens WebView2's debugging port for the smoke test. The runner is elevated, so only the machine policy works.
+          $key = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key -Name '*' -Value '--remote-debugging-port=9222'
+      - name: Smoke test the installed app
+        timeout-minutes: 8
+        run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1
+          node scripts/windows-smoke.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-screenshots
+          path: smoke-screenshots/
+          if-no-files-found: ignore
+
+  release:
+    name: Attach installer to the release
+    if: github.event_name == 'release'
+    needs: [core-tests, installer]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: GameNote-windows-installer
+      - run: gh release upload "$TAG" *-setup.exe --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}

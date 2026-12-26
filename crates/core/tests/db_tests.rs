@@ -321,3 +321,45 @@ fn test_stroke_cards_round_trip_and_stay_out_of_search() {
     let hits = db.search_all("zebrastroke", 10).unwrap();
     assert!(hits.is_empty(), "stroke ids and colours are not searchable text");
 }
+
+#[test]
+fn test_restore_backup_into_live_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open_path(dir.path().join("milanote.db")).unwrap();
+    let clone = db.clone();
+    let mk_board = |title: &str| Board {
+        id: Uuid::new_v4(),
+        parent_board_id: None,
+        title: title.to_string(),
+        color_theme: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    let titles = |db: &Database| -> Vec<String> {
+        let mut t: Vec<_> = db.list_boards(None).unwrap().into_iter().map(|b| b.title).collect();
+        t.sort();
+        t
+    };
+
+    db.create_board(&mk_board("Before")).unwrap();
+    let backup = milanote_core::BackupManager::create_backup(&db.conn(), &dir.path().join("backups"), "manual").unwrap();
+    db.create_board(&mk_board("After")).unwrap();
+
+    // A file that isn't a database is refused and changes nothing.
+    let bad = dir.path().join("bad.db");
+    std::fs::write(&bad, vec![b'x'; 4096]).unwrap();
+    assert!(db.restore_from_backup(&bad).is_err());
+    assert_eq!(titles(&db), ["After", "Before"]);
+
+    let safety = db.restore_from_backup(std::path::Path::new(&backup.path)).unwrap();
+    assert_eq!(titles(&clone), ["Before"]);
+    // The safety copy holds the latest edits, including those that were still in the WAL.
+    assert_eq!(titles(&Database::open_path(&safety).unwrap()), ["After", "Before"]);
+
+    // The database stays writable, keeps recording changes, and survives a reopen.
+    let version = db.get_db_version().unwrap();
+    db.create_board(&mk_board("Later")).unwrap();
+    assert!(db.get_db_version().unwrap() > version);
+    drop((db, clone));
+    assert_eq!(titles(&Database::open_path(dir.path().join("milanote.db")).unwrap()), ["Before", "Later"]);
+}

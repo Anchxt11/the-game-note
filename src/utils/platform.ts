@@ -14,6 +14,10 @@ export const isTouchDevice = (): boolean =>
 export const isAndroid = (): boolean =>
   typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
 
+/** True on Windows. Its touchscreen laptops are desktops: they have a keyboard, a mouse and a big screen. */
+export const isWindows = (): boolean =>
+  typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent);
+
 /**
  * True if running on an Android tablet.
  * Official Android guideline: Android User-Agent WITHOUT the "Mobile" token is a tablet.
@@ -49,6 +53,7 @@ export const isIPad = (): boolean => {
 /** True if running on a tablet screen or tablet device (Android tablet or iPad). */
 export const isTablet = (): boolean => {
   if (isAndroidTablet() || isIPad()) return true;
+  if (isWindows()) return false;
   if (isTouchDevice() && typeof window !== 'undefined') {
     if (window.screen) {
       const maxDim = Math.max(window.screen.width, window.screen.height);
@@ -66,7 +71,7 @@ export const isTablet = (): boolean => {
  * Phones in portrait are 320-430 CSS pixels wide.
  */
 export const isPhoneScreen = (): boolean => {
-  if (isTablet() || isAndroidTablet() || isIPad()) return false;
+  if (isWindows() || isTablet() || isAndroidTablet() || isIPad()) return false;
   if (typeof window !== 'undefined') {
     if (!isTouchDevice() && window.innerWidth >= 500) return false;
     if (window.screen) {

@@ -1,6 +1,6 @@
 # The Game Note — Infinite Canvas Board App
 
-A **native Linux desktop and Android alternative to Milanote**, built with Tauri v2, Rust, and React. 
+A **native Linux, Windows and Android alternative to Milanote**, built with Tauri v2, Rust, and React. 
 
 **Local-first, private, and fast.** No subscriptions, no telemetry, no cloud lock-in, and no arbitrary card limits. Your data lives in a local SQLite database on your machine with peer-to-peer and encrypted cloud relay synchronization.
 
@@ -26,7 +26,12 @@ chmod +x GameNote_*_amd64.AppImage
 ```
 *(Tip: You can also manage it with [AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher) for desktop launcher integration).*
 
-### 3. Android (`.apk`)
+### 3. Windows 10 / 11 (`-setup.exe`)
+Download `GameNote_<version>_x64-setup.exe` and run it. It installs for your user only, so it needs no administrator rights.
+1. The installer isn't code-signed, so SmartScreen may show **"Windows protected your PC"**. Choose **More info → Run anyway**.
+2. On first launch, Windows Firewall may ask about network access. Allow **Private networks** to sync with other devices on your Wi-Fi.
+
+### 4. Android (`.apk`)
 Download `GameNote-<version>-universal.apk` directly to your phone:
 1. Open the downloaded `.apk` file.
 2. If prompted, allow **"Install unknown apps"** for your browser or file manager.
@@ -36,7 +41,7 @@ Download `GameNote-<version>-universal.apk` directly to your phone:
 
 ## 🔄 Device Pairing & Real-Time Sync
 
-GameNote features an encrypted **Zero-Knowledge Sync Engine** powered by `cr-sqlite` (Conflict-free Replicated Relations). Sync works across Linux desktops and Android devices seamlessly.
+GameNote features an encrypted **Zero-Knowledge Sync Engine** powered by `cr-sqlite` (Conflict-free Replicated Relations). Sync works across Linux, Windows and Android devices seamlessly.
 
 ### How Device Pairing Works
 GameNote uses a **Shared Vault / Cryptographic Secret** model:
@@ -98,13 +103,20 @@ Copy that URL into GameNote: **Settings $\rightarrow$ Cloud Relay Endpoint URL $
 #### Syncing on Local WIFI/LAN
 
 Requirements:
-Run the following commands in your system
+On Linux, run the following commands in your system
 
 ```bash
 sudo ufw allow from 192.168.0.0/16 to any port 8766 proto udp comment "The Game Note Discovery (Private LAN only)"
 
 sudo ufw allow from 192.168.0.0/16 to any port 8765 proto tcp comment "The Game Note Sync (Private LAN only)"
 
+```
+
+On Windows, choose **Private networks** when the firewall asks. If you dismissed that prompt, run this in PowerShell as administrator:
+
+```powershell
+New-NetFirewallRule -DisplayName "The Game Note Discovery" -Direction Inbound -Protocol UDP -LocalPort 8766 -Profile Private -Action Allow
+New-NetFirewallRule -DisplayName "The Game Note Sync" -Direction Inbound -Protocol TCP -LocalPort 8765 -Profile Private -Action Allow
 ```
 
 
@@ -137,7 +149,8 @@ sudo ufw allow from 192.168.0.0/16 to any port 8765 proto tcp comment "The Game 
 
 All data, media files, and cryptographic keys are stored locally on your machine in the standard platform directory:
 ```text
-~/.local/share/com.anchit.gameNote/
+Linux:    ~/.local/share/com.anchit.gameNote/
+Windows:  %APPDATA%\com.anchit.gameNote\
 ```
 
 - `milanote.db` — Main SQLite database (contains all boards, notes, cards, and CRDT change history).
@@ -177,6 +190,15 @@ npm run tauri build
 Binaries will be output to:
 - `.deb`: `target/release/bundle/deb/`
 - `.AppImage`: `target/release/bundle/appimage/`
+
+### Build the Windows Installer
+On Windows, install the [Microsoft C++ Build Tools](https://tauri.app/start/prerequisites/#windows), then:
+```bash
+npm run tauri build
+```
+The installer is output to `target/release/bundle/nsis/`.
+
+You don't need a Windows machine: the **Windows** workflow in GitHub Actions builds the installer for every pull request, and attaches it to each published release.
 
 ### Build Android APK
 Ensure `ANDROID_HOME` and `NDK_HOME` are set in your environment:

@@ -16,7 +16,17 @@ pub struct Database {
     pub(crate) conn: Arc<Mutex<Connection>>,
 }
 
-#[cfg(all(not(target_os = "android"), target_arch = "x86_64"))]
+/// File name of the cr-sqlite extension on this platform.
+#[cfg(windows)]
+const CRSQLITE_FILE: &str = "crsqlite.dll";
+#[cfg(not(windows))]
+const CRSQLITE_FILE: &str = "libcrsqlite.so";
+
+// Every platform must embed the same cr-sqlite version (0.16.3): devices exchange its changesets.
+#[cfg(all(windows, target_arch = "x86_64"))]
+const EMBEDDED_CRSQLITE: &[u8] = include_bytes!("../libs/windows-x86_64/crsqlite.dll");
+
+#[cfg(all(not(target_os = "android"), not(windows), target_arch = "x86_64"))]
 const EMBEDDED_CRSQLITE: &[u8] = include_bytes!("../libs/x86_64/libcrsqlite.so");
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "x86_64")))]
@@ -33,7 +43,7 @@ pub fn extract_embedded_crsqlite_to(target_dir: &std::path::Path) -> Option<std:
         return None;
     }
 
-    let target_path = target_dir.join("libcrsqlite.so");
+    let target_path = target_dir.join(CRSQLITE_FILE);
     let needs_write = match std::fs::metadata(&target_path) {
         Ok(meta) => meta.len() != EMBEDDED_CRSQLITE.len() as u64,
         Err(_) => true,
@@ -41,7 +51,7 @@ pub fn extract_embedded_crsqlite_to(target_dir: &std::path::Path) -> Option<std:
 
     if needs_write {
         use std::io::Write;
-        let temp_path = target_dir.join(format!(".libcrsqlite.so.tmp.{}", std::process::id()));
+        let temp_path = target_dir.join(format!(".{}.tmp.{}", CRSQLITE_FILE, std::process::id()));
         let write_res = (|| -> std::io::Result<()> {
             let mut file = std::fs::File::create(&temp_path)?;
             file.write_all(EMBEDDED_CRSQLITE)?;
@@ -116,7 +126,7 @@ pub fn find_crsqlite_path() -> std::path::PathBuf {
         // 3. Executable parent directory (bundled next to app binary)
         if let Ok(exe) = std::env::current_exe() {
             if let Some(parent) = exe.parent() {
-                let p1 = parent.join("libcrsqlite.so");
+                let p1 = parent.join(CRSQLITE_FILE);
                 if p1.exists() {
                     return p1;
                 }
@@ -127,7 +137,9 @@ pub fn find_crsqlite_path() -> std::path::PathBuf {
             }
         }
 
-        let arch = if cfg!(target_arch = "aarch64") {
+        let arch = if cfg!(windows) {
+            "windows-x86_64"
+        } else if cfg!(target_arch = "aarch64") {
             "arm64-v8a"
         } else {
             "x86_64"
@@ -138,7 +150,7 @@ pub fn find_crsqlite_path() -> std::path::PathBuf {
         let manifest_p1 = std::path::Path::new(manifest_dir)
             .join("libs")
             .join(arch)
-            .join("libcrsqlite.so");
+            .join(CRSQLITE_FILE);
         if manifest_p1.exists() {
             return manifest_p1;
         }
@@ -158,12 +170,12 @@ pub fn find_crsqlite_path() -> std::path::PathBuf {
         // 6. Relative to current working dir
         let cwd_p1 = std::path::Path::new("crates/core/libs")
             .join(arch)
-            .join("libcrsqlite.so");
+            .join(CRSQLITE_FILE);
         if cwd_p1.exists() {
             return cwd_p1;
         }
 
-        std::path::PathBuf::from("libcrsqlite.so")
+        std::path::PathBuf::from(CRSQLITE_FILE)
     }
 }
 
@@ -417,30 +429,71 @@ impl Database {
     }
 
     pub fn open_path<P: AsRef<std::path::Path>>(path: P) -> Result<Self> {
+        Ok(Self {
+            conn: Arc::new(Mutex::new(Self::open_connection(path.as_ref())?)),
+        })
+    }
+
+    fn open_connection(path: &std::path::Path) -> Result<Connection> {
         let conn = Connection::open(path)?;
         load_crsqlite(&conn)?;
-        let db = Self {
-            conn: Arc::new(Mutex::new(conn)),
+        Self::init_schema(&conn)?;
+        Ok(conn)
+    }
+
+    /// Replaces the live database with a backup file and returns the path of the safety copy.
+    ///
+    /// The connection is closed while the file is swapped, then reopened for every clone of this
+    /// `Database`. Swapping the file under an open connection fails on Windows, and elsewhere it
+    /// leaves the app writing to a stale write-ahead log.
+    pub fn restore_from_backup(&self, backup_file: &std::path::Path) -> Result<std::path::PathBuf> {
+        let mut conn = self.conn.lock().unwrap();
+        let db_path = match conn.path() {
+            Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
+            _ => return Err(AppError::InvalidOperation("An in-memory database cannot be restored".into())),
         };
-        db.init_schema()?;
-        Ok(db)
+        // Check before closing anything, so a bad file leaves the app untouched.
+        crate::backup::BackupManager::check_backup_file(backup_file)?;
+
+        // cr-sqlite keeps prepared statements that would otherwise stop the connection from closing.
+        let placeholder = Connection::open_in_memory()?;
+        conn.query_row("SELECT crsql_finalize()", [], |_| Ok(()))?;
+        let closed = std::mem::replace(&mut *conn, placeholder)
+            .close()
+            .map_err(|(_, e)| AppError::Db(e));
+
+        let restored = closed.and_then(|_| {
+            let safety_copy = crate::backup::BackupManager::restore_from_backup(backup_file, &db_path)?;
+            match Self::open_connection(&db_path) {
+                Ok(c) => {
+                    *conn = c;
+                    Ok(safety_copy)
+                }
+                Err(e) => {
+                    std::fs::copy(&safety_copy, &db_path)?;
+                    Err(e)
+                }
+            }
+        });
+        if restored.is_err() {
+            *conn = Self::open_connection(&db_path)?;
+        }
+        restored
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         load_crsqlite(&conn)?;
+        Self::init_schema(&conn)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
-        db.init_schema()?;
         Ok(db)
     }
 
-    fn init_schema(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-
-        if needs_schema_migration(&conn)? {
-            migrate_legacy_tables(&conn)?;
+    fn init_schema(conn: &Connection) -> Result<()> {
+        if needs_schema_migration(conn)? {
+            migrate_legacy_tables(conn)?;
         }
         
         conn.execute_batch(

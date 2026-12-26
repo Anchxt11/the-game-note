@@ -750,9 +750,10 @@ pub async fn restore_backup(
 ) -> Result<String, String> {
     let backup_dir = sync_state.app_data_dir.join("backups");
     let backup_path = backup_dir.join(&filename);
-    let active_db_path = sync_state.app_data_dir.join("milanote.db");
 
-    let safety_path = milanote_core::BackupManager::restore_from_backup(&backup_path, &active_db_path)
+    let safety_path = sync_state
+        .db
+        .restore_from_backup(&backup_path)
         .map_err(|e| e.to_string())?;
     sync_state.notify_db_changed();
     Ok(safety_path.to_string_lossy().to_string())
