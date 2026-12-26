@@ -321,6 +321,7 @@ pub fn run() {
                     if !linux_frame_rate::follow_screen(&webview.inner()) {
                         log::info!("This WebKitGTK version keeps its default frame rate");
                     }
+                    linux_frame_rate::pace_window(&webview.inner());
                 });
             }
 
