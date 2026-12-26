@@ -135,7 +135,14 @@ try {
   desktopShot('3-wiki');
   await page.locator('button[title^="Wiki ("]').click();
 
-  await page.locator('.milanote-toolbar button[title="Draw"]').click();
+  // A selected card replaces the toolbar with its own actions, so click an empty spot first.
+  const draw = page.locator('.milanote-toolbar button[title="Draw"]');
+  for (const [fx, fy] of [[0.95, 0.5], [0.05, 0.9], [0.5, 0.95], [0.95, 0.15], [0.05, 0.1]]) {
+    if (await draw.isVisible()) break;
+    await page.mouse.click(canvas.x + canvas.width * fx, canvas.y + canvas.height * fy);
+    await sleep(500);
+  }
+  await draw.click({ timeout: 5000 });
   await page.waitForSelector('[aria-label="Draw on the canvas"]', { timeout: 10_000 });
   console.log('ok - the drawing tool opens');
   desktopShot('4-draw');
