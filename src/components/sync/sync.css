@@ -1080,3 +1080,9 @@ select.gn-sync-select:focus {
   from { transform: translateY(100%); }
   to { transform: translateY(0); }
 }
+
+/* Keep the pill one width whatever the label says, so the buttons beside it
+   don't shift when it flips between "Syncing…" and "Synced via cloud". */
+.sync-status-pill.fixed-width { width: 156px; justify-content: flex-start; }
+.sync-status-pill.fixed-width > span:not(.gn-sync-dot) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.sync-status-pill.fixed-width .gn-sync-chevron { margin-left: auto; flex: none; }

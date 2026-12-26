@@ -14,7 +14,6 @@ import { TableActionSidebar } from './components/TableActionSidebar';
 import { CellActionSidebar } from './components/CellActionSidebar';
 import { Canvas } from './components/Canvas';
 import { ContextMenu } from './components/ContextMenu';
-import { SearchModal } from './components/SearchModal';
 import { MobileBottomBar } from './components/MobileBottomBar';
 import { SyncStatusIndicator } from './components/SyncStatusIndicator';
 import { SyncSettingsModal } from './components/SyncSettingsModal';
@@ -25,7 +24,7 @@ import { getBoardThemeForTitle } from './utils/boardIconUtils';
 import { getConnectedLinesToDelete, pruneOrphanedLines } from './utils/lineUtils';
 import { listen } from '@tauri-apps/api/event';
 import { 
-  Search as SearchIcon, 
+  Search as SearchIcon, BookOpen as WikiBookIcon, 
   Undo2, 
   Redo2, 
   Smartphone, 
@@ -43,6 +42,16 @@ import {
 import { SimProvider, useSimData, withUniqueSimName } from './sim/SimContext';
 import { SimRegistry, EMPTY_REGISTRY } from './sim/registry';
 import { defaultCurveParams, newId } from './sim/model';
+import { WikiProvider, useWikiData, type PendingEntryCreate } from './wiki/WikiContext';
+import { EntryPanel } from './wiki/EntryPanel';
+import { NewEntryDialog } from './wiki/NewEntryDialog';
+import { MentionLayer } from './wiki/MentionLayer';
+import { CommandPalette } from './wiki/CommandPalette';
+import { WikiSidebar } from './wiki/WikiSidebar';
+import { ArchiveDialog } from './wiki/ArchiveDialog';
+import { TypesDialog } from './wiki/TypesDialog';
+import { CanvasViewApi } from './utils/canvasView';
+import './wiki/wiki.css';
 import './index.css';
 
 export const App: React.FC = () => {
@@ -54,8 +63,10 @@ export const App: React.FC = () => {
   const [renamingLinkId, setRenamingLinkId] = useState<string | null>(null);
   const [canvasScale, setCanvasScale] = useState<number>(1.0);
   const [minCanvasScale, setMinCanvasScale] = useState<number>(0.40);
+  const canvasViewRef = useRef<CanvasViewApi | null>(null);
+  /** Board the loaded `elements` belong to; trails currentBoardId while a board loads. */
+  const [loadedBoardId, setLoadedBoardId] = useState<string | null>(null);
   const [isUnsortedDrawerOpen, setIsUnsortedDrawerOpen] = useState(false);
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isSyncSettingsOpen, setIsSyncSettingsOpen] = useState(false);
   const [selectedTableCells, setSelectedTableCells] = useState<{ tableId: string; cellIndices: number[] } | null>(null);
   const pendingUnsortedBoardsRef = useRef<Set<string>>(new Set());
@@ -95,6 +106,20 @@ export const App: React.FC = () => {
       return CANONICAL_ROOT_BOARD_ID;
     } catch { return CANONICAL_ROOT_BOARD_ID; }
   });
+  // Wiki entries of the open board's game (each board under Home is a game).
+  const wiki = useWikiData(currentBoardId, {
+    // The backend archives the entry's cards too; drop them from the open board.
+    onEntryArchived: (entryId) => setElements((prev) => prev.filter((el) => !(el.element_type === 'entry' && el.content?.entry_id === entryId))),
+    // "Mentioned in" on an entry page: go to the note that mentions it.
+    onOpenElement: (boardId, elementId) => openElementRef.current(boardId, elementId),
+    // Restoring from the Archive can bring back cards on the open board.
+    onArchiveChanged: () => { refreshCurrentBoardElementsRef.current(); },
+  });
+  /** Entry being dragged out of the wiki sidebar; handleDropTool places its card. */
+  const droppingEntryRef = useRef<string | null>(null);
+  const openElementRef = useRef<(boardId: string, elementId: string) => void>(() => {});
+  const wikiRef = useRef(wiki);
+  wikiRef.current = wiki;
   const [boardHistory, setBoardHistory] = useState<Array<{ id: string; title: string }>>(() => {
     try {
       const stored = localStorage.getItem('milanote_board_history');
@@ -222,11 +247,13 @@ export const App: React.FC = () => {
   const loadElements = useCallback(async (boardId: string) => {
     try {
       const data = await ipcService.getElementsForBoard(boardId);
+      if (currentBoardIdRef.current !== boardId) return; // already on another board
       const { validElements, orphanedLineIds } = pruneOrphanedLines(data);
       if (orphanedLineIds.length > 0) {
         orphanedLineIds.forEach((id) => ipcService.deleteElement(id).catch(console.error));
       }
       setElements(validElements);
+      setLoadedBoardId(boardId);
       setUndoStack([]);
       setRedoStack([]);
     } catch (e) {
@@ -257,6 +284,7 @@ export const App: React.FC = () => {
   const refreshCurrentBoardElements = useCallback(async () => {
     // Design data on other boards may have changed too (variables are project-wide).
     reloadSimDataRef.current();
+    wikiRef.current.reload();
     try {
       const activeBoardId = currentBoardIdRef.current;
       const data = await ipcService.getElementsForBoard(activeBoardId);
@@ -274,6 +302,7 @@ export const App: React.FC = () => {
         }, 500);
         return;
       }
+      setLoadedBoardId(activeBoardId);
       setElements((prev) => {
         const editingId = editingElementIdRef.current;
         const prevById = new Map(prev.map((p) => [p.id, p]));
@@ -617,7 +646,12 @@ export const App: React.FC = () => {
 
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
-        setIsSearchOpen((prev) => !prev);
+        wikiRef.current.setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'L' || e.key === 'l')) {
+        e.preventDefault();
+        wikiRef.current.setSidebarOpen(!wikiRef.current.sidebarOpen);
         return;
       }
 
@@ -655,6 +689,14 @@ export const App: React.FC = () => {
       });
     }
   }, []);
+
+  openElementRef.current = (boardId: string, elementId: string) => {
+    if (boardId !== currentBoardId) handleSwitchBoard(boardId, undefined, false);
+    setTimeout(() => {
+      setSelectedElementId(elementId);
+      setSelectedIds([elementId]);
+    }, 80);
+  };
 
   const handleOpenBoard = useCallback((targetBoardId: string, keepSelection: boolean = false) => {
     const el = elements.find((x) => x.id === targetBoardId || x.content?.target_board_id === targetBoardId);
@@ -925,43 +967,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleScaleToFit = useCallback(() => {
-    const activeEls = elements.filter(
-      (el) => !el.style?.is_unsorted && !el.style?.parent_column_id && el.element_type !== 'line'
-    );
-    if (activeEls.length === 0) {
-      setCanvasScale(1.0);
-      return;
-    }
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    activeEls.forEach((el) => {
-      const w = el.width || (el.element_type === 'nested_board' ? 80 : 340);
-      const h = el.height || (el.element_type === 'nested_board' ? 100 : 60);
-      if (el.x < minX) minX = el.x;
-      if (el.x + w > maxX) maxX = el.x + w;
-      if (el.y < minY) minY = el.y;
-      if (el.y + h > maxY) maxY = el.y + h;
-    });
-
-    const contentW = maxX - minX;
-    const contentH = maxY - minY;
-    const vp = document.querySelector('.canvas-viewport') as HTMLElement | null;
-    const vpW = vp ? vp.clientWidth : window.innerWidth;
-    const vpH = vp ? vp.clientHeight : window.innerHeight;
-
-    const availW = Math.max(100, vpW - 140);
-    const availH = Math.max(100, vpH - 140);
-
-    const fitScaleX = availW / Math.max(contentW, 100);
-    const fitScaleY = availH / Math.max(contentH, 100);
-    const calculatedFit = Math.min(fitScaleX, fitScaleY);
-    const targetScale = calculatedFit < 0.40
-      ? Math.max(0.05, Number(calculatedFit.toFixed(2)))
-      : Math.min(1.0, Math.max(minCanvasScale, Number(calculatedFit.toFixed(2))));
-
-    setCanvasScale(targetScale);
-  }, [elements, minCanvasScale]);
-
   const handleRecolor = async (tintOrColor: CardColorTint | string, targetId?: string) => {
     const el = contextMenu?.element || elements.find(item => item.id === (targetId || selectedElementId)) || null;
     if (!el) return;
@@ -1089,6 +1094,20 @@ export const App: React.FC = () => {
 
   const handleDropTool = async (tool: ToolType, x: number, y: number, targetColumnId?: string, isUnsorted: boolean = false, targetBoardId?: string) => {
     if (tool === 'line' && isUnsorted) return;
+    if (tool === 'entry') {
+      // Pick a type first; the card is placed once the entry exists (handleCreateEntryCard).
+      let boardId = currentBoardId;
+      if (targetBoardId) {
+        const bEl = elements.find(e => (e.id === targetBoardId || e.content?.target_board_id === targetBoardId) && e.element_type === 'nested_board');
+        boardId = bEl?.content?.target_board_id || targetBoardId;
+      }
+      const dropped = droppingEntryRef.current;
+      droppingEntryRef.current = null;
+      if (dropped) handleCreateEntryCard(dropped, { x, y, boardId, targetColumnId, isUnsorted });
+      else wiki.setPendingCreate({ x, y, boardId, targetColumnId, isUnsorted });
+      setActiveTool('select');
+      return;
+    }
     recordHistory(elements);
     let elementType: any = tool;
     let initialContent: Record<string, any> = {};
@@ -1604,7 +1623,7 @@ export const App: React.FC = () => {
   const activeEditingElement = elements.find((x) => x.id === editingElementId) || null;
   const isEditingMode = Boolean(
     editingElementId && activeEditingElement &&
-    !['table', 'variable', 'curve', 'collection', 'record'].includes(activeEditingElement.element_type)
+    !['table', 'variable', 'curve', 'collection', 'record', 'entry'].includes(activeEditingElement.element_type)
   );
 
   const handleCreateRecordCard = async (collectionId: string, rowId: string, at: { x: number; y: number }) => {
@@ -1640,6 +1659,33 @@ export const App: React.FC = () => {
     queueDebouncedSync(true);
   };
 
+  /** Places a card for a freshly created wiki entry and opens its page. */
+  const handleCreateEntryCard = async (entryId: string, at: PendingEntryCreate) => {
+    recordHistory(elements);
+    const newEl = await ipcService.createElement({
+      board_id: at.boardId,
+      element_type: 'entry',
+      x: Math.round(at.x),
+      y: Math.round(at.y),
+      width: 260,
+      height: 110,
+      z_index: elements.length + 10,
+      content: { entry_id: entryId },
+      style: {
+        color_tint: 'charcoal',
+        parent_column_id: at.targetColumnId || null,
+        ...(at.isUnsorted ? { is_unsorted: true } : {}),
+      },
+    });
+    if (at.boardId === currentBoardId) {
+      setElements((prev) => [...prev, newEl]);
+      setSelectedElementId(newEl.id);
+      setSelectedIds([newEl.id]);
+    }
+    wiki.openEntry(entryId);
+    queueDebouncedSync(true);
+  };
+
   const { api: simApi, reload: reloadSimData } = useSimData({
     elements,
     currentBoardId,
@@ -1661,6 +1707,7 @@ export const App: React.FC = () => {
 
   return (
     <SimProvider value={simApi}>
+    <WikiProvider value={wiki}>
     <div className={`milanote-app-container ${isPresentationMode ? 'presentation-mode' : ''}`} onClick={() => setShowViewMenu(false)}>
       {/* Top Status Bar Padding Band for Mobile on Root Board (Image 1) */}
       {currentBoardId === 'root-board' && getDeviceCategory() === 'phone' && <div className="mobile-status-bar-filler" />}
@@ -1774,7 +1821,8 @@ export const App: React.FC = () => {
               <button className="topbar-icon-btn" title="Mobile & Apps"><Smartphone size={17} /></button>
               <button className="topbar-icon-btn" title="Help & Guides"><HelpCircle size={17} /></button>
               <button className="topbar-icon-btn" title="Notifications"><Bell size={17} /></button>
-              <button className="topbar-icon-btn" title="Search (Ctrl+K)" onClick={() => setIsSearchOpen(true)}><SearchIcon size={17} /></button>
+              <button className={`topbar-icon-btn ${wiki.sidebarOpen ? 'active' : ''}`} title="Wiki (Ctrl+Shift+L)" onClick={() => wiki.setSidebarOpen(!wiki.sidebarOpen)}><WikiBookIcon size={17} /></button>
+              <button className="topbar-icon-btn" title="Search and commands (Ctrl+K)" onClick={() => wiki.setPaletteOpen(true)}><SearchIcon size={17} /></button>
               <button className="topbar-icon-btn mobile-unsorted-toggle-btn" title="Unsorted items" onClick={() => setIsUnsortedDrawerOpen((prev) => !prev)}><Folder size={17} /></button>
               <SyncStatusIndicator onOpenSettings={() => setIsSyncSettingsOpen(true)} />
               <button className="topbar-icon-btn" title="Settings & Profile" onClick={() => setIsSyncSettingsOpen(true)}><Settings size={17} /></button>
@@ -2146,6 +2194,9 @@ export const App: React.FC = () => {
           onSetHoveringTrash={setIsHoveringTrash}
           isHoveringTrash={isHoveringTrash}
           onDragChange={setIsElementBeingDragged}
+          boardId={loadedBoardId}
+          activeBoardId={currentBoardId}
+          viewApiRef={canvasViewRef}
           scale={canvasScale}
           onSetScale={setCanvasScale}
           onMinScaleChange={setMinCanvasScale}
@@ -2200,15 +2251,15 @@ export const App: React.FC = () => {
             <p className="view-popover-sub">Tip: hold ctrl and use mouse wheel to zoom</p>
             
             <div className="zoom-slider-row">
-              <button className="zoom-popover-icon-btn" onClick={() => setCanvasScale(s => Math.max(minCanvasScale, Number((s - 0.15).toFixed(2))))} title="Zoom Out">–</button>
+              <button className="zoom-popover-icon-btn" onClick={() => canvasViewRef.current?.zoomBy(-0.15)} title="Zoom Out">–</button>
               <div className="zoom-slider-track">
                 <div className="zoom-slider-fill" style={{ width: `${Math.min(100, Math.max(0, ((canvasScale - minCanvasScale) / (3.0 - minCanvasScale)) * 100))}%` }} />
               </div>
-              <span className="zoom-percentage-badge" onClick={() => setCanvasScale(1.0)} title="Click to reset to 100%">{Math.round(canvasScale * 100)}%</span>
-              <button className="zoom-popover-icon-btn" onClick={() => setCanvasScale(s => Math.min(3.0, Number((s + 0.15).toFixed(2))))} title="Zoom In">+</button>
+              <span className="zoom-percentage-badge" onClick={() => canvasViewRef.current?.zoomTo(1)} title="Click to reset to 100%">{Math.round(canvasScale * 100)}%</span>
+              <button className="zoom-popover-icon-btn" onClick={() => canvasViewRef.current?.zoomBy(0.15)} title="Zoom In">+</button>
             </div>
 
-            <button className="zoom-scale-to-fit-btn" onClick={handleScaleToFit}>
+            <button className="zoom-scale-to-fit-btn" onClick={() => canvasViewRef.current?.fit()}>
               Scale to fit
             </button>
           </div>
@@ -2255,20 +2306,14 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Global Search Modal (Task 3.7) */}
-      <SearchModal
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
-        onSelectResult={(boardId, elementId) => {
-          handleSwitchBoard(boardId, undefined, false);
-          if (elementId) {
-            setTimeout(() => {
-              setSelectedElementId(elementId);
-              setSelectedIds([elementId]);
-            }, 80);
-          }
-        }}
-      />
+      {/* Ctrl+K: search and commands */}
+      {wiki.paletteOpen && (
+        <CommandPalette
+          onOpenBoard={(boardId) => handleSwitchBoard(boardId, undefined, boardId === CANONICAL_ROOT_BOARD_ID)}
+          onOpenElement={(boardId, elementId) => openElementRef.current(boardId, elementId)}
+          onGoHome={() => handleSwitchBoard(CANONICAL_ROOT_BOARD_ID, 'Home', true)}
+        />
+      )}
 
       {/* NATIVE MILANOTE MOBILE BOARD TOP BAR (IMAGE 2) */}
       {boardHistory.length > 1 && (
@@ -2343,7 +2388,7 @@ export const App: React.FC = () => {
         canRedo={redoStack.length > 0}
         onUndo={handleUndo}
         onRedo={handleRedo}
-        onOpenSearch={() => setIsSearchOpen(true)}
+        onOpenSearch={() => wiki.setPaletteOpen(true)}
         activeTool={activeTool}
         onSelectTool={setActiveTool}
         onDropToolAtScreen={handleDropToolAtScreen}
@@ -2438,7 +2483,28 @@ export const App: React.FC = () => {
         onClose={() => setIsSyncSettingsOpen(false)}
         onSyncApplied={refreshCurrentBoardElements}
       />
+      <WikiSidebar
+        onDropEntry={(entryId, clientX, clientY) => {
+          droppingEntryRef.current = entryId;
+          handleDropToolAtScreen('entry' as ToolType, clientX, clientY);
+        }}
+      />
+      <EntryPanel />
+      <MentionLayer />
+      {wiki.archiveOpen && <ArchiveDialog />}
+      {wiki.pendingCreate && (
+        <NewEntryDialog
+          onCancel={() => wiki.setPendingCreate(null)}
+          onCreated={(entryId) => {
+            const at = wiki.pendingCreate;
+            wiki.setPendingCreate(null);
+            if (at) handleCreateEntryCard(entryId, at);
+          }}
+        />
+      )}
+      {wiki.typesDialogOpen && <TypesDialog />}
     </div>
+    </WikiProvider>
     </SimProvider>
   );
 };

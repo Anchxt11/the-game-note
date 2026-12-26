@@ -7,10 +7,16 @@ import { VariableCard } from './sim/VariableCard';
 import { CurveCard } from './sim/CurveCard';
 import { CollectionCard } from './sim/CollectionCard';
 import { RecordCard } from './sim/RecordCard';
+import { EntryCard } from '../wiki/EntryCard';
 import { useSim } from '../sim/SimContext';
 import { interpolateHtml, interpolateText } from '../sim/interpolate';
+import { decorateMentions, linkUnlinkedMention } from '../wiki/mentionUtils';
+import { useWiki } from '../wiki/WikiContext';
 import { Element, ElementPositionUpdate, ToolType, TableSubTarget, CardColorTint, CARD_COLORS } from '../types';
 import { isTouchPrimary, isAndroid, isPhoneScreen, isTablet, isAndroidTablet, getDeviceCategory } from '../utils/platform';
+import {
+  CanvasViewApi, MAX_SCALE, Point, Rect, anyVisible, boundsOf, centerPanFor, fitScale, loadView, measureCards, minScaleFor, saveView,
+} from '../utils/canvasView';
 import { saveSelection, restoreSelection, SavedSelection } from '../utils/selectionUtils';
 import {
   FolderPlus,
@@ -182,7 +188,10 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
   const cleanHtml = (rawText.replace(/<[^>]*>/g, '').trim() === '' && !hasFormatting) ? '' : rawText;
   // Outside editing, {{formula}} placeholders show live values from the project's design data.
   const { registry: simRegistry } = useSim();
-  const displayHtml = isEditing ? cleanHtml : interpolateHtml(cleanHtml, simRegistry);
+  // Outside editing, wiki mentions follow renamed entries and unlinked mentions are highlighted.
+  const { mentionIndex } = useWiki();
+  const decoratedHtml = useMemo(() => (isEditing ? cleanHtml : decorateMentions(cleanHtml, mentionIndex)), [isEditing, cleanHtml, mentionIndex]);
+  const displayHtml = isEditing ? cleanHtml : interpolateHtml(decoratedHtml, simRegistry);
   const lastHtmlRef = useRef<string>(cleanHtml);
   const prevEditingRef = useRef(isEditing);
 
@@ -194,8 +203,8 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
   const flushChanges = useCallback(() => {
     const el = editorRef.current;
     if (!el) return;
-    // Showing live {{value}} chips (not editing): the DOM isn't the note's source text.
-    if (el.querySelector('.gn-var-chip')) return;
+    // Showing live {{value}} chips or unlinked mentions (not editing): the DOM isn't the note's source text.
+    if (el.querySelector('.gn-var-chip, .gn-unlinked')) return;
     const text = el.textContent || '';
     const html = el.innerHTML;
     const hasFmt = html.includes('<ul') || html.includes('<ol') || html.includes('<li') || html.includes('text-align') || html.includes('&nbsp;') || html.includes('\u00A0') || html.includes('<h') || html.includes('<pre') || html.includes('<blockquote') || text.length > 0;
@@ -318,18 +327,30 @@ const NoteRichEditorComponent: React.FC<NoteRichEditorComponentProps> = ({
       }}
       onPointerDown={(e) => {
         const target = e.target as HTMLElement;
-        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment')) {
+        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment') || target.closest('.gn-unlinked')) {
           e.stopPropagation();
         }
       }}
       onMouseDown={(e) => {
         const target = e.target as HTMLElement;
-        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment')) {
+        if (isEditing || target.closest('a') || target.closest('.milanote-inline-comment') || target.closest('.gn-unlinked')) {
           e.stopPropagation();
         }
       }}
       onClick={(e) => {
         const target = e.target as HTMLElement;
+        const unlinked = target.closest('.gn-unlinked') as HTMLElement | null;
+        if (unlinked && !isEditing) {
+          e.stopPropagation();
+          const entryId = unlinked.getAttribute('data-entry');
+          const cur = contentRef.current;
+          if (entryId) {
+            const next = linkUnlinkedMention(cur.text || '', mentionIndex, entryId);
+            if (next !== cur.text) onContentChangeRef.current(id, { ...cur, text: next });
+          }
+          return;
+        }
+        if (target.closest('.gn-mention')) return;
         const commentSpan = target.closest('.milanote-inline-comment') as HTMLElement | null;
         if (commentSpan) {
           e.stopPropagation();
@@ -927,6 +948,7 @@ export const TOOL_LABELS: Record<string, string> = {
   curve: 'Curve',
   collection: 'Collection',
   record: 'Record',
+  entry: 'Wiki entry',
 };
 
 export interface CanvasProps {
@@ -969,8 +991,13 @@ export interface CanvasProps {
   onSetHoveringTrash?: (isHovering: boolean) => void;
   isHoveringTrash?: boolean;
   onDragChange?: (isDragging: boolean) => void;
+  /** Board that `elements` belong to; null until the first board has loaded. */
+  boardId: string | null;
+  /** Board the user has navigated to; differs from `boardId` while that one loads. */
+  activeBoardId: string;
   scale: number;
   onSetScale: (scale: number) => void;
+  viewApiRef?: React.MutableRefObject<CanvasViewApi | null>;
   onCanvasClick?: () => void;
   onTwoFingerTap?: (canvasX: number, canvasY: number, clientX?: number, clientY?: number, targetEl?: Element | null) => void;
   onUploadImageForElement?: (elementId: string, dataUrl: string) => void;
@@ -1216,8 +1243,11 @@ export const Canvas: React.FC<CanvasProps> = ({
   onSetHoveringTrash = () => {},
   isHoveringTrash = false,
   onDragChange,
+  boardId,
+  activeBoardId,
   scale,
   onSetScale,
+  viewApiRef,
   onCanvasClick,
   onTwoFingerTap,
   onUploadImageForElement,
@@ -1354,7 +1384,8 @@ export const Canvas: React.FC<CanvasProps> = ({
   const zoomRafRef = useRef<number | null>(null);
   const isZoomingRef = useRef(false);
   const zoomOriginRef = useRef<{ scale: number; pan: { x: number; y: number } } | null>(null);
-  const lastInternalScaleSetRef = useRef(scale);
+  /** View a button-driven glide is heading to (null when none is running). */
+  const glideTargetRef = useRef<{ pan: Point; scale: number } | null>(null);
 
   const zoomOsdTimerRef = useRef<number | null>(null);
   const lastDoubleClickTimeRef = useRef<number>(0);
@@ -1412,13 +1443,30 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   }, []);
 
+  // Card rectangles and their bounds. Refreshed when elements change and when a gesture
+  // starts, never during one, so the zoom limits can't shift under the user's fingers.
+  const elementsRef = useRef(elements);
+  elementsRef.current = elements;
+  const cardRectsRef = useRef<Rect[]>([]);
+  const contentBoundsRef = useRef<Rect | null>(null);
+  const [boundsVersion, setBoundsVersion] = useState(0);
+  const refreshBounds = useCallback(() => {
+    cardRectsRef.current = measureCards(elementsRef.current);
+    contentBoundsRef.current = boundsOf(cardRectsRef.current);
+  }, []);
+  useLayoutEffect(() => {
+    refreshBounds();
+    setBoundsVersion((v) => v + 1);
+  }, [elements, refreshBounds]);
+
   /** Writes pan/scale straight to the DOM without a React render. */
   const applyLiveView = useCallback((nextPan: { x: number; y: number }, nextScale: number) => {
+    if (!liveViewRef.current) refreshBounds();
     liveViewRef.current = true;
     panRef.current = nextPan;
     scaleRef.current = nextScale;
     writeViewToDom(nextPan, nextScale);
-  }, [writeViewToDom]);
+  }, [writeViewToDom, refreshBounds]);
 
   /** Pushes the live DOM view back into React state (one render per gesture). */
   const commitLiveView = useCallback(() => {
@@ -1427,12 +1475,12 @@ export const Canvas: React.FC<CanvasProps> = ({
       liveCommitTimerRef.current = null;
     }
     if (!liveViewRef.current) return;
-    const finalScale = Number(scaleRef.current.toFixed(3));
+    // Not rounded: on a card 3000px out, rounding the scale moves it by a visible pixel or two.
+    const finalScale = scaleRef.current;
     const finalPan = { x: Math.round(panRef.current.x), y: Math.round(panRef.current.y) };
     liveViewRef.current = false;
     scaleRef.current = finalScale;
     panRef.current = finalPan;
-    lastInternalScaleSetRef.current = finalScale;
     writeViewToDom(finalPan, finalScale);
     onSetScale(finalScale);
     setPan(finalPan);
@@ -1550,135 +1598,48 @@ export const Canvas: React.FC<CanvasProps> = ({
   }, [editingElementId]);
 
   const getPanLimits = useCallback((vpWidth: number, vpHeight: number, currentScale: number) => {
-    const activeEls = elements.filter(
-      (el) => !el.style?.is_unsorted && !el.style?.parent_column_id && el.element_type !== 'line'
-    );
-    let minElX = Infinity, maxElX = -Infinity, minElY = Infinity, maxElY = -Infinity;
-    if (activeEls.length > 0) {
-      activeEls.forEach((el) => {
-        const w = el.width || (el.element_type === 'nested_board' ? 80 : 340);
-        const h = el.height || (el.element_type === 'nested_board' ? 100 : 60);
-        if (el.x < minElX) minElX = el.x;
-        if (el.x + w > maxElX) maxElX = el.x + w;
-        if (el.y < minElY) minElY = el.y;
-        if (el.y + h > maxElY) maxElY = el.y + h;
-      });
-    }
+    const viewport = { width: vpWidth, height: vpHeight };
+    const content = contentBoundsRef.current;
 
-    const hasElements = activeEls.length > 0;
-    const isDesktop = !isTouchPrimary() && !isPhoneScreen();
-    const isPhone = isPhoneScreen();
-
-    // If board is empty, base canvas is strictly fixed to the visible canvas size.
-    // Panning is disabled and scrollbars are hidden.
-    if (!hasElements) {
-      minScaleRef.current = 0.40;
+    // An empty board is fixed to the visible canvas: no panning, no scrollbars.
+    if (!content) {
+      const minScale = minScaleFor(1);
+      minScaleRef.current = minScale;
       return {
-        bounds: { minX: 0, maxX: vpWidth / currentScale, minY: 0, maxY: vpHeight / currentScale },
         panLimits: { minPanX: 0, maxPanX: 0, minPanY: 0, maxPanY: 0 },
         centerPan: { x: 0, y: 0 },
-        minScale: 0.40,
-        contentDimensions: { screenW: 0, screenH: 0 },
+        minScale,
       };
     }
 
-    const contentMinX = minElX;
-    const contentMaxX = maxElX;
-    const contentMinY = minElY;
-    const contentMaxY = maxElY;
-
-    const contentW = Math.max(1, contentMaxX - contentMinX);
-    const contentH = Math.max(1, contentMaxY - contentMinY);
-    const contentCenterX = (contentMinX + contentMaxX) / 2;
-    const contentCenterY = (contentMinY + contentMaxY) / 2;
-
-    // Viewport padding for scale-to-fit calculation
-    const padX = isPhone ? 40 : 140;
-    const padY = isPhone ? 40 : 140;
-    const availW = Math.max(100, vpWidth - padX);
-    const availH = Math.max(100, vpHeight - padY);
-
-    const fitScaleX = availW / contentW;
-    const fitScaleY = availH / contentH;
-    const calculatedFitScale = Math.min(fitScaleX, fitScaleY);
-
-    // Lowest zoom is 40% (0.40) by default.
-    // Drops dynamically below 0.40 (e.g. 0.33, 0.27, etc.) so all elements fit inside visible canvas when fully zoomed out!
-    const minScale = calculatedFitScale < 0.40
-      ? Math.max(0.05, Number(calculatedFitScale.toFixed(2)))
-      : 0.40;
-
+    const isPhone = isPhoneScreen();
+    const isDesktop = !isTouchPrimary() && !isPhone;
+    const minScale = minScaleFor(fitScale(content, viewport, isPhone ? 40 : 140));
     minScaleRef.current = minScale;
 
-    // Ideal centered pan coordinates that place active content in center of viewport
-    const centerPanX = Math.round((vpWidth - (contentMinX + contentMaxX) * currentScale) / 2);
-    const centerPanY = Math.round((vpHeight - (contentMinY + contentMaxY) * currentScale) / 2);
-
-    // Desktop: ONLY disable panning when FULLY zoomed out (scale <= minScale + 0.005).
-    // When fully zoomed out, elements are centered in viewport and panning is locked.
-    if (isDesktop && currentScale <= minScale + 0.005) {
-      return {
-        bounds: { minX: contentMinX, maxX: contentMaxX, minY: contentMinY, maxY: contentMaxY },
-        panLimits: { minPanX: centerPanX, maxPanX: centerPanX, minPanY: centerPanY, maxPanY: centerPanY },
-        centerPan: { x: centerPanX, y: centerPanY },
-        minScale,
-        contentDimensions: {
-          screenW: contentW * currentScale,
-          screenH: contentH * currentScale,
-        },
-      };
-    }
-
-    // Base visible canvas at minScale (what is visible when zoomed out)
-    const baseW = vpWidth / minScale;
-    const baseH = vpHeight / minScale;
-    const baseMinX = contentCenterX - baseW / 2;
-    const baseMaxX = contentCenterX + baseW / 2;
-    const baseMinY = contentCenterY - baseH / 2;
-    const baseMaxY = contentCenterY + baseH / 2;
-
-    // Incremental expansion: base empty canvas is fixed to visible canvas size;
-    // this area only increases when user puts elements near edges to provide more space
-    const EDGE_THRESHOLD = 250;
-    const HEADROOM = isDesktop ? 600 : (isPhone ? 350 : 450);
-
-    const boardMinX = contentMinX <= baseMinX + EDGE_THRESHOLD
-      ? Math.min(baseMinX, contentMinX - HEADROOM)
-      : baseMinX;
-
-    const boardMaxX = contentMaxX >= baseMaxX - EDGE_THRESHOLD
-      ? Math.max(baseMaxX, contentMaxX + HEADROOM)
-      : baseMaxX;
-
-    const boardMinY = contentMinY <= baseMinY + EDGE_THRESHOLD
-      ? Math.min(baseMinY, contentMinY - HEADROOM)
-      : baseMinY;
-
-    const boardMaxY = contentMaxY >= baseMaxY - EDGE_THRESHOLD
-      ? Math.max(baseMaxY, contentMaxY + HEADROOM)
-      : baseMaxY;
-
-    const rawMinPanX = Math.round(vpWidth - boardMaxX * currentScale);
-    const rawMaxPanX = Math.round(-boardMinX * currentScale);
-    const rawMinPanY = Math.round(vpHeight - boardMaxY * currentScale);
-    const rawMaxPanY = Math.round(-boardMinY * currentScale);
+    // The board spans what is visible when fully zoomed out, plus headroom past the content.
+    // On desktop the headroom shrinks to nothing on the way to the minimum zoom, so the view
+    // slides to the centre and rests there instead of jumping to it.
+    // Nothing here is rounded: whole-pixel limits make the content wobble while zooming.
+    const headroom = isDesktop ? 600 : (isPhone ? 350 : 450);
+    const room = isDesktop ? Math.min(1, Math.max(0, currentScale / minScale - 1)) : 1;
+    const axis = (min: number, max: number, vpSize: number) => {
+      const center = (min + max) / 2;
+      const baseHalf = vpSize / minScale / 2;
+      const half = baseHalf + room * Math.max(0, (max - min) / 2 + headroom - baseHalf);
+      const a = vpSize - (center + half) * currentScale;
+      const b = -(center - half) * currentScale;
+      return [Math.min(a, b), Math.max(a, b)];
+    };
+    const [minPanX, maxPanX] = axis(content.minX, content.maxX, vpWidth);
+    const [minPanY, maxPanY] = axis(content.minY, content.maxY, vpHeight);
 
     return {
-      bounds: { minX: boardMinX, maxX: boardMaxX, minY: boardMinY, maxY: boardMaxY },
-      panLimits: {
-        minPanX: Math.min(rawMinPanX, rawMaxPanX),
-        maxPanX: Math.max(rawMinPanX, rawMaxPanX),
-        minPanY: Math.min(rawMinPanY, rawMaxPanY),
-        maxPanY: Math.max(rawMinPanY, rawMaxPanY),
-      },
-      centerPan: { x: centerPanX, y: centerPanY },
+      panLimits: { minPanX, maxPanX, minPanY, maxPanY },
+      centerPan: centerPanFor(content, viewport, currentScale),
       minScale,
-      contentDimensions: {
-        screenW: contentW * currentScale,
-        screenH: contentH * currentScale,
-      },
     };
-  }, [elements]);
+  }, []);
 
   getPanLimitsRef.current = getPanLimits;
 
@@ -1708,99 +1669,161 @@ export const Canvas: React.FC<CanvasProps> = ({
     const focalPanX = anchor.x - canvasX * newScale;
     const focalPanY = anchor.y - canvasY * newScale;
 
-    if (!containerRef.current) return { x: focalPanX, y: focalPanY };
-    const rect = containerRef.current.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return { x: focalPanX, y: focalPanY };
-
-    const isDesktop = !isTouchPrimary() && !isPhoneScreen();
-    const { centerPan, minScale } = getPanLimits(rect.width, rect.height, newScale);
-
-    // On desktop:
-    // With the only exception of elements being in the center with panning disabled in desktop when fully zoomed out (scale <= minScale):
-    if (isDesktop) {
-      if (newScale <= minScale + 0.005) {
-        return { x: centerPan.x, y: centerPan.y };
-      }
-      if (newScale < minScale + 0.05) {
-        const t = (minScale + 0.05 - newScale) / 0.05;
-        const smoothT = t * t * (3 - 2 * t);
-        const targetX = focalPanX + (centerPan.x - focalPanX) * smoothT;
-        const targetY = focalPanY + (centerPan.y - focalPanY) * smoothT;
-        return clampPan(targetX, targetY, newScale, false);
-      }
-    }
-
     return clampPan(focalPanX, focalPanY, newScale, false);
-  }, [clampPan, getPanLimits]);
+  }, [clampPan]);
 
-  // Synchronize dynamic minScale with App and re-center when elements change while fully zoomed out
+  /** Moves the view and commits it at once (no animation). */
+  const setView = useCallback((nextPan: Point, nextScale: number) => {
+    stopViewAnimationsRef.current();
+    applyLiveView(nextPan, nextScale);
+    commitLiveView();
+  }, [applyLiveView, commitLiveView]);
+
+  // ---- Per-board view memory ----
+  /** Board the current pan/zoom belongs to. Trails `boardId` until its view is restored. */
+  const viewBoardRef = useRef<string | null>(null);
+  const viewportSizeRef = useRef({ width: 0, height: 0 });
+  /** The view as last restored, to tell whether the user has moved since. */
+  const restoredRef = useRef<{ pan: Point; scale: number; at: number; wasSaved: boolean } | null>(null);
+  const isViewAsRestored = () => {
+    const v = restoredRef.current;
+    return Boolean(v && v.pan.x === panRef.current.x && v.pan.y === panRef.current.y && v.scale === scaleRef.current);
+  };
+  const saveCurrentView = useCallback(() => {
+    // While the next board loads, the view on screen is already saved and no longer the user's.
+    if (!viewBoardRef.current || viewBoardRef.current !== activeBoardRef.current) return;
+    // Saving an untouched view again would only add rounding, creeping a pixel per visit.
+    if (restoredRef.current?.wasSaved && isViewAsRestored()) return;
+    saveView(viewBoardRef.current, { pan: panRef.current, scale: scaleRef.current }, viewportSizeRef.current);
+  }, []);
+  // Leaving a board: save its view against the size it was seen at. The header can change
+  // height between boards, and viewportSizeRef only catches up after this render.
+  const activeBoardRef = useRef(activeBoardId);
+  useLayoutEffect(() => {
+    if (activeBoardRef.current === activeBoardId) return;
+    saveCurrentView();
+    activeBoardRef.current = activeBoardId;
+  }, [activeBoardId, saveCurrentView]);
+
+  const getFitView = useCallback((rect: { width: number; height: number }) => {
+    const content = contentBoundsRef.current;
+    if (!content) return { pan: { x: 0, y: 0 }, scale: 1 };
+    const fit = fitScale(content, rect, isPhoneScreen() ? 40 : 140);
+    const nextScale = Math.max(minScaleFor(fit), Math.min(1, fit));
+    return { pan: centerPanFor(content, rect, nextScale), scale: nextScale };
+  }, []);
+
+  const restoreBoardView = useCallback((again = false) => {
+    if (!boardId || (viewBoardRef.current === boardId && !again) || !containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return; // retried once the canvas has a size
+    viewportSizeRef.current = { width: rect.width, height: rect.height };
+    viewBoardRef.current = boardId;
+    // Carrying a card into this board: it was placed using the view on screen, so keep that
+    // view or the card would jump away from the pointer.
+    restoredRef.current = null;
+    if (dragRef.current) return;
+
+    let view = loadView(boardId, rect);
+    if (view) {
+      const { minScale } = getPanLimits(rect.width, rect.height, view.scale);
+      if (view.scale < minScale) view = null;
+    }
+    // Never reopen onto a blank area (e.g. the cards were moved or deleted on another device).
+    let wasSaved = true;
+    if (!view || (cardRectsRef.current.length > 0 && !anyVisible(cardRectsRef.current, view, rect))) {
+      view = getFitView(rect);
+      wasSaved = false;
+    }
+    prevMinScaleRef.current = getPanLimits(rect.width, rect.height, view.scale).minScale;
+    setView(view.pan, view.scale);
+    restoredRef.current = { pan: panRef.current, scale: scaleRef.current, at: Date.now(), wasSaved };
+  }, [boardId, getFitView, getPanLimits, setView]);
+
+  // Before paint, and after the effect that measures the new board's cards.
+  useLayoutEffect(() => { restoreBoardView(); }, [restoreBoardView]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(saveCurrentView, 250);
+    return () => clearTimeout(timer);
+  }, [pan, scale, saveCurrentView]);
+
+  useEffect(() => {
+    window.addEventListener('pagehide', saveCurrentView);
+    document.addEventListener('visibilitychange', saveCurrentView);
+    return () => {
+      window.removeEventListener('pagehide', saveCurrentView);
+      document.removeEventListener('visibilitychange', saveCurrentView);
+    };
+  }, [saveCurrentView]);
+
+  // Report the minimum zoom to App, and keep the content centred when it changes while
+  // fully zoomed out on desktop.
   const prevReportedMinScaleRef = useRef(0.40);
-  const isInitialMountRef = useRef(true);
   const prevMinScaleRef = useRef(0.40);
-
   useEffect(() => {
     if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
-    const { minScale, centerPan } = getPanLimits(rect.width, rect.height, scaleRef.current);
+    const currentScale = scaleRef.current;
+    const { minScale } = getPanLimits(rect.width, rect.height, currentScale);
 
     if (minScale !== prevReportedMinScaleRef.current) {
       prevReportedMinScaleRef.current = minScale;
       onMinScaleChange?.(minScale);
     }
 
-    const prevMin = prevMinScaleRef.current;
+    const wasFullyOut = currentScale <= prevMinScaleRef.current + 0.005;
     prevMinScaleRef.current = minScale;
     const isDesktop = !isTouchPrimary() && !isPhoneScreen();
+    // Not mid-gesture, and not while typing, where a growing note would nudge the whole board.
+    if (!isDesktop || !wasFullyOut || liveViewRef.current || editingElementId || !contentBoundsRef.current) return;
+    const nextScale = Math.max(currentScale, minScale);
+    setView(getPanLimits(rect.width, rect.height, nextScale).centerPan, nextScale);
+  }, [elements, getPanLimits, onMinScaleChange, setView]);
 
-    if (isInitialMountRef.current) {
-      isInitialMountRef.current = false;
-      if (scaleRef.current <= minScale + 0.005) {
-        setPan(centerPan);
-      }
+  // The canvas changes size with the window, but also when the wiki sidebar docks.
+  const handleViewportResizeRef = useRef<() => void>(() => {});
+  handleViewportResizeRef.current = () => {
+    if (!containerRef.current) return;
+    if (boardId && viewBoardRef.current !== boardId) {
+      restoreBoardView();
       return;
     }
-
-    // If user was fully zoomed out on desktop (e.g. at 40%), and elements change:
-    // Re-center so the cluster shifts smoothly to remain centered ("it shifts a bit")!
-    if (isDesktop && scaleRef.current <= prevMin + 0.005) {
-      setPan(centerPan);
+    const rect = containerRef.current.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    viewportSizeRef.current = { width: rect.width, height: rect.height };
+    // Tiling window managers open the window at one size and resize it straight away. Restore
+    // again at the real size, or the view would drift a little on every launch.
+    const restored = restoredRef.current;
+    if (restored && Date.now() - restored.at < 2000 && !liveViewRef.current && isViewAsRestored()) {
+      restoreBoardView(true);
+      return;
     }
-  }, [elements, getPanLimits, onMinScaleChange]);
-
-  // Dynamic pan adjustment when zoom scale changes externally (e.g. zoom buttons/slider/scale-to-fit)
-  const prevScaleRef = useRef(scale);
-  useEffect(() => {
-    if (prevScaleRef.current !== scale) {
-      const oldScale = prevScaleRef.current;
-      prevScaleRef.current = scale;
-      scaleRef.current = scale;
-      // Only adjust pan if scale was changed externally (not by our own zoom animation loop/pinch)
-      if (Math.abs(scale - lastInternalScaleSetRef.current) > 0.002) {
-        lastInternalScaleSetRef.current = scale;
-        triggerZoomOsd(scale);
-        if (containerRef.current) {
-          const rect = containerRef.current.getBoundingClientRect();
-          const anchor = { x: rect.width / 2, y: rect.height / 2 };
-          setPan((prev) => {
-            const p = computeZoomPan(scale, anchor, prev, oldScale);
-            return { x: Math.round(p.x), y: Math.round(p.y) };
-          });
-        }
-      }
+    const wasFullyOut = scaleRef.current <= prevMinScaleRef.current + 0.005;
+    const { minScale } = getPanLimits(rect.width, rect.height, scaleRef.current);
+    prevMinScaleRef.current = minScale;
+    if (minScale !== prevReportedMinScaleRef.current) {
+      prevReportedMinScaleRef.current = minScale;
+      onMinScaleChange?.(minScale);
     }
-  }, [scale, computeZoomPan, triggerZoomOsd]);
-
-  // Window resize handling
+    const isDesktop = !isTouchPrimary() && !isPhoneScreen();
+    const nextScale = isDesktop && wasFullyOut ? minScale : Math.max(scaleRef.current, minScale);
+    setView(clampPan(panRef.current.x, panRef.current.y, nextScale), nextScale);
+  };
   useEffect(() => {
-    const handleWindowResize = () => {
-      if (containerRef.current) {
-        setPan((prev) => clampPan(prev.x, prev.y, scaleRef.current));
-      }
-    };
-    window.addEventListener('resize', handleWindowResize);
-    return () => window.removeEventListener('resize', handleWindowResize);
-  }, [clampPan]);
+    const container = containerRef.current;
+    if (!container) return;
+    let last = { w: container.clientWidth, h: container.clientHeight };
+    const observer = new ResizeObserver(() => {
+      const next = { w: container.clientWidth, h: container.clientHeight };
+      if (next.w === last.w && next.h === last.h) return;
+      last = next;
+      handleViewportResizeRef.current();
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   // Clean up any running zoom animation and timer on unmount
   useEffect(() => {
@@ -1911,7 +1934,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       thumbTopPct,
       thumbHeightPct,
     };
-  }, [getPanLimits, pan.x, pan.y, scale]);
+  }, [getPanLimits, pan.x, pan.y, scale, boundsVersion]);
 
   const handleScrollbarMouseDown = useCallback((axis: 'h' | 'v', e: React.MouseEvent) => {
     e.stopPropagation();
@@ -2145,6 +2168,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       zoomRafRef.current = null;
     }
     targetScaleRef.current = null;
+    glideTargetRef.current = null;
     zoomOriginRef.current = null;
     lastZoomTickTimeRef.current = null;
     isZoomingRef.current = false;
@@ -2197,6 +2221,62 @@ export const Canvas: React.FC<CanvasProps> = ({
   }, [stopZoomAnimation, stopWheelPanAnimation, commitLiveView]);
   stopViewAnimationsRef.current = stopViewAnimations;
 
+  /** Animates to a view. Used by the zoom buttons and Scale to fit. */
+  const glideTo = useCallback((target: { pan: Point; scale: number }) => {
+    stopViewAnimations();
+    const from = { pan: panRef.current, scale: scaleRef.current };
+    const DURATION = 220;
+    let start: number | null = null;
+    glideTargetRef.current = target;
+    triggerZoomOsd(target.scale);
+    const tick = (now: number) => {
+      start ??= now;
+      const t = Math.min(1, (now - start) / DURATION);
+      if (t === 1) {
+        zoomRafRef.current = null;
+        glideTargetRef.current = null;
+        applyLiveView(target.pan, target.scale);
+        commitLiveView();
+        return;
+      }
+      const eased = 1 - Math.pow(1 - t, 3);
+      const s = from.scale * Math.pow(target.scale / from.scale, eased);
+      // Moving the pan in step with the scale zooms around one fixed point.
+      const k = Math.abs(target.scale - from.scale) > 1e-6 ? (s - from.scale) / (target.scale - from.scale) : eased;
+      applyLiveView({
+        x: from.pan.x + (target.pan.x - from.pan.x) * k,
+        y: from.pan.y + (target.pan.y - from.pan.y) * k,
+      }, s);
+      zoomRafRef.current = requestAnimationFrame(tick);
+    };
+    zoomRafRef.current = requestAnimationFrame(tick);
+  }, [applyLiveView, commitLiveView, stopViewAnimations, triggerZoomOsd]);
+
+  const zoomTo = useCallback((nextScale: number) => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    refreshBounds();
+    const { minScale } = getPanLimits(rect.width, rect.height, scaleRef.current);
+    const target = Math.min(MAX_SCALE, Math.max(minScale, nextScale));
+    const base = glideTargetRef.current ?? { pan: panRef.current, scale: scaleRef.current };
+    glideTo({ scale: target, pan: computeZoomPan(target, { x: rect.width / 2, y: rect.height / 2 }, base.pan, base.scale) });
+  }, [computeZoomPan, getPanLimits, glideTo, refreshBounds]);
+
+  useEffect(() => {
+    if (!viewApiRef) return;
+    viewApiRef.current = {
+      zoomTo,
+      // Repeated clicks add up even while the previous step is still animating.
+      zoomBy: (delta) => zoomTo(Math.round(((glideTargetRef.current?.scale ?? scaleRef.current) + delta) * 100) / 100),
+      fit: () => {
+        if (!containerRef.current) return;
+        refreshBounds();
+        glideTo(getFitView(containerRef.current.getBoundingClientRect()));
+      },
+    };
+    return () => { viewApiRef.current = null; };
+  }, [viewApiRef, zoomTo, glideTo, getFitView, refreshBounds]);
+
   const handleWheel = useCallback((e: WheelEvent | React.WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
@@ -2205,39 +2285,27 @@ export const Canvas: React.FC<CanvasProps> = ({
       const mouseX = e.clientX - rect.left;
       const mouseY = e.clientY - rect.top;
 
+      // A glide from the zoom buttons gives way to the wheel.
+      if (glideTargetRef.current) stopZoomAnimation();
+      if (!liveViewRef.current) refreshBounds();
+      getPanLimits(rect.width, rect.height, scaleRef.current); // refreshes minScaleRef
+
       // Exponential zoom scaling: smooth scaling relative to mouse scroll intensity
-      const delta = Math.max(-200, Math.min(200, e.deltaY));
-      const zoomFactor = Math.exp(-delta * 0.002);
+      const lineOrPage = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? rect.height : 1;
+      const delta = Math.max(-200, Math.min(200, e.deltaY * lineOrPage));
+      if (delta === 0) return;
 
       const baseTarget = targetScaleRef.current ?? scaleRef.current;
       const curMin = minScaleRef.current;
-      let newTarget = Math.min(3.0, Math.max(curMin, baseTarget * zoomFactor));
-      if (newTarget <= curMin + 0.005) {
-        newTarget = curMin;
+      let newTarget = Math.min(MAX_SCALE, Math.max(curMin, baseTarget * Math.exp(-delta * 0.002)));
+
+      // A mouse wheel notch that reaches or passes 100% stops there. Trackpads send many
+      // small steps: snapping those would hold the zoom at 100% for good, so they run free.
+      if (Math.abs(delta) >= 50 && Math.abs(baseTarget - 1) > 0.001) {
+        const isCrossing = (baseTarget < 1) !== (newTarget < 1);
+        if (isCrossing || Math.abs(newTarget - 1) <= 0.06) newTarget = 1;
       }
 
-      // Magnetic snap to 100% (1.000):
-      // If crossing or approaching 1.0 within a snap threshold (0.94 to 1.06)
-      const SNAP_MIN = 0.94;
-      const SNAP_MAX = 1.06;
-      const isCrossing = (baseTarget < 1.0 && newTarget >= 1.0) || (baseTarget > 1.0 && newTarget <= 1.0);
-      const isNear100 = newTarget >= SNAP_MIN && newTarget <= SNAP_MAX;
-
-      if (Math.abs(baseTarget - 1.0) < 0.005) {
-        // Already at 1.0. User must scroll with significant intent to break out of the snap
-        if (Math.abs(delta) > 50) {
-          newTarget = delta < 0 ? 1.15 : 0.85;
-        } else {
-          newTarget = 1.0;
-        }
-      } else if (isCrossing || isNear100) {
-        newTarget = 1.0;
-        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-          try { navigator.vibrate(12); } catch (_) {}
-        }
-      }
-
-      newTarget = Number(newTarget.toFixed(3));
       targetScaleRef.current = newTarget;
       zoomAnchorRef.current = { x: mouseX, y: mouseY };
 
@@ -2299,7 +2367,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         wheelPanRafRef.current = requestAnimationFrame(runWheelPanTick);
       }
     }
-  }, [clampPan, runZoomAnimationTick, triggerZoomOsd, applyLiveView, scheduleLiveCommit, commitLiveView, stopZoomAnimation, stopWheelPanAnimation, runWheelPanTick]);
+  }, [clampPan, getPanLimits, refreshBounds, runZoomAnimationTick, triggerZoomOsd, applyLiveView, scheduleLiveCommit, commitLiveView, stopZoomAnimation, stopWheelPanAnimation, runWheelPanTick]);
 
   // React registers wheel listeners as passive, which silently ignores preventDefault().
   // Attach natively so Ctrl+wheel zoom and wheel panning never scroll/zoom the webview.
@@ -2911,7 +2979,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         }
         const factor = currentDist / initialDist;
         const curMin = minScaleRef.current;
-        let newScale = Math.min(3.0, Math.max(curMin, Number((initialScale * factor).toFixed(3))));
+        let newScale = Math.min(3.0, Math.max(curMin, initialScale * factor));
         if (newScale <= curMin + 0.005) {
           newScale = curMin;
         }
@@ -4051,7 +4119,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
           const factor = currentDist / initialDist;
           const curMin = minScaleRef.current;
-          let newScale = Math.min(3.0, Math.max(curMin, Number((initialScale * factor).toFixed(3))));
+          let newScale = Math.min(3.0, Math.max(curMin, initialScale * factor));
           if (newScale <= curMin + 0.005) {
             newScale = curMin;
           }
@@ -4641,6 +4709,9 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
     if (el.element_type === 'record') {
       return <RecordCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
+    }
+    if (el.element_type === 'entry') {
+      return <EntryCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
     }
 
     if (el.element_type === 'nested_board') {
@@ -5761,7 +5832,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     const isCustomResizedVideo = el.element_type === 'link' && Boolean(el.content?.url && el.content.url.match(/youtube\.com|youtu\.be|vimeo|mp4|twitch/i)) && (el.height || 60) > 100;
 
     const isComment = el.element_type === 'comment';
-    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record';
+    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record' || el.element_type === 'entry';
     const isPinnedComment = isComment && Boolean(el.content?.is_pinned);
     const customBg = el.style?.background_color;
     const topStrip = el.style?.top_strip_color;

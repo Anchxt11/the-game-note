@@ -52,7 +52,8 @@ pub async fn create_board(
 
 #[tauri::command]
 pub async fn delete_board(state: State<'_, Database>, sync_state: State<'_, AppSyncState>, id: Uuid) -> Result<(), String> {
-    state.delete_board(&id).map_err(|e| e.to_string())?;
+    // Deleting moves the board to the Archive (restore or purge from there).
+    state.archive_board(&id).map_err(|e| e.to_string())?;
     sync_state.notify_db_changed();
     Ok(())
 }
@@ -109,7 +110,8 @@ pub async fn update_element_board_id(state: State<'_, Database>, sync_state: Sta
 
 #[tauri::command]
 pub async fn delete_element(state: State<'_, Database>, sync_state: State<'_, AppSyncState>, id: Uuid) -> Result<(), String> {
-    state.delete_element(&id).map_err(|e| e.to_string())?;
+    // Deleting moves the element to the Archive (restore or purge from there).
+    state.archive_element(&id).map_err(|e| e.to_string())?;
     sync_state.notify_db_changed();
     Ok(())
 }
@@ -122,7 +124,7 @@ pub async fn sync_board_state(state: State<'_, Database>, sync_state: State<'_, 
     // Delete missing elements
     for old_el in &existing_elements {
         if !new_ids.contains(&old_el.id) {
-            let _ = state.delete_element(&old_el.id);
+            let _ = state.archive_element(&old_el.id);
         }
     }
     

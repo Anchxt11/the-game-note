@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 
 pub const PROTOCOL_VERSION: u32 = 1;
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+// 2: wiki entries tables + archived_at on boards/elements.
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CrValue {

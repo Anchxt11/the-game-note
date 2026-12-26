@@ -13,6 +13,7 @@ import {
   Code,
   Link as LinkIcon,
   MessageSquare,
+  BookPlus,
   Trash2
 } from 'lucide-react';
 import { Element } from '../types';
@@ -402,6 +403,18 @@ export const TextEditSubSidebar: React.FC<TextEditSubSidebarProps> = ({
           title={formats.hasSelection ? "Add comment" : "Select text first to add comment"}
         >
           <MessageSquare size={18} />
+        </button>
+        <button
+          className="sub-sidebar-btn"
+          onClick={() => {
+            if (!formats.hasSelection) return;
+            window.dispatchEvent(new Event('gn-make-entry'));
+          }}
+          disabled={!formats.hasSelection}
+          style={{ opacity: formats.hasSelection ? 1 : 0.25, cursor: formats.hasSelection ? 'pointer' : 'not-allowed' }}
+          title={formats.hasSelection ? 'Make a wiki entry from the selected text (Ctrl+Shift+E)' : 'Select text first to make a wiki entry'}
+        >
+          <BookPlus size={18} />
         </button>
       </div>
 

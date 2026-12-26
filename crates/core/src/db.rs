@@ -13,7 +13,7 @@ use crate::models::{
 
 #[derive(Clone)]
 pub struct Database {
-    conn: Arc<Mutex<Connection>>,
+    pub(crate) conn: Arc<Mutex<Connection>>,
 }
 
 #[cfg(all(not(target_os = "android"), target_arch = "x86_64"))]
@@ -373,6 +373,33 @@ fn migrate_legacy_tables(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Adds a nullable `archived_at` column to a CRR table, through cr-sqlite's alter
+/// protocol so that the replicated change history stays consistent.
+fn add_archived_column(conn: &Connection, table: &str) -> Result<()> {
+    if column_exists(conn, table, "archived_at")? {
+        return Ok(());
+    }
+    conn.execute_batch(&format!(
+        "SELECT crsql_begin_alter('{t}');
+         ALTER TABLE {t} ADD COLUMN archived_at TEXT;
+         SELECT crsql_commit_alter('{t}');",
+        t = table
+    ))?;
+    Ok(())
+}
+
 impl Database {
     /// Opens the database at the default desktop location using `directories::ProjectDirs`.
     ///
@@ -479,6 +506,14 @@ impl Database {
             "#,
         )?;
 
+        // Soft delete: boards and elements get an `archived_at` column (NULL = live).
+        add_archived_column(&conn, "boards")?;
+        add_archived_column(&conn, "elements")?;
+
+        // Wiki entries (types, fields, templates, entries, values, folders, links, revisions).
+        crate::wiki::init_wiki_schema(&conn)?;
+        crate::search::init_search_schema(&conn)?;
+
         crate::sync::cursors::init_cursor_tables(&conn)?;
 
         // Ensure legacy root boards default to 'Home' across all platforms
@@ -556,7 +591,7 @@ impl Database {
         if let Some(parent_id) = parent_board_id {
             let mut stmt = conn.prepare(
                 "SELECT id, parent_board_id, title, color_theme, created_at, updated_at
-                 FROM boards WHERE parent_board_id = ?1 OR parent_board_id = ?2 ORDER BY title ASC",
+                 FROM boards WHERE (parent_board_id = ?1 OR parent_board_id = ?2) AND archived_at IS NULL ORDER BY title ASC",
             )?;
             let parent_id_str = parent_id.to_string();
             let rows = stmt.query_map(params![parent_id, parent_id_str], Self::map_board_row)?;
@@ -566,7 +601,7 @@ impl Database {
         } else {
             let mut stmt = conn.prepare(
                 "SELECT id, parent_board_id, title, color_theme, created_at, updated_at
-                 FROM boards WHERE parent_board_id IS NULL OR parent_board_id = '' ORDER BY title ASC",
+                 FROM boards WHERE (parent_board_id IS NULL OR parent_board_id = '') AND archived_at IS NULL ORDER BY title ASC",
             )?;
             let rows = stmt.query_map([], Self::map_board_row)?;
             for b in rows {
@@ -727,8 +762,13 @@ impl Database {
     pub fn create_element(&self, element: &Element) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
+            // Upsert: re-creating an archived element (undo after delete) brings it back.
             "INSERT INTO elements (id, board_id, element_type, x, y, width, height, z_index, content, style, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(id) DO UPDATE SET board_id = excluded.board_id, element_type = excluded.element_type,
+               x = excluded.x, y = excluded.y, width = excluded.width, height = excluded.height,
+               z_index = excluded.z_index, content = excluded.content, style = excluded.style,
+               updated_at = excluded.updated_at, archived_at = NULL",
             params![
                 element.id,
                 element.board_id,
@@ -766,7 +806,7 @@ impl Database {
         let board_id_str = board_id.to_string();
         let mut stmt = conn.prepare(
             "SELECT id, board_id, element_type, x, y, width, height, z_index, content, style, created_at, updated_at
-             FROM elements WHERE board_id = ?1 OR board_id = ?2 ORDER BY z_index ASC",
+             FROM elements WHERE (board_id = ?1 OR board_id = ?2) AND archived_at IS NULL ORDER BY z_index ASC",
         )?;
         let rows = stmt.query_map(params![board_id, board_id_str], Self::map_element_row)?;
         let mut elements = Vec::new();
@@ -786,7 +826,7 @@ impl Database {
         let placeholders = (1..=types.len()).map(|i| format!("?{}", i)).collect::<Vec<_>>().join(", ");
         let sql = format!(
             "SELECT id, board_id, element_type, x, y, width, height, z_index, content, style, created_at, updated_at
-             FROM elements WHERE element_type IN ({}) ORDER BY created_at ASC",
+             FROM elements WHERE element_type IN ({}) AND archived_at IS NULL ORDER BY created_at ASC",
             placeholders
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -1027,10 +1067,10 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT 'board' AS entity_type, id AS board_id, NULL AS element_id, title AS title_or_text
-             FROM boards WHERE title LIKE ?1 COLLATE NOCASE
+             FROM boards WHERE title LIKE ?1 COLLATE NOCASE AND archived_at IS NULL
              UNION ALL
              SELECT 'note' AS entity_type, board_id, id AS element_id, content AS title_or_text
-             FROM elements WHERE element_type = 'note' AND content LIKE ?1 COLLATE NOCASE
+             FROM elements WHERE element_type = 'note' AND content LIKE ?1 COLLATE NOCASE AND archived_at IS NULL
              UNION ALL
              SELECT 'task_item' AS entity_type, e.board_id, t.element_id, t.text AS title_or_text
              FROM task_list_items t
