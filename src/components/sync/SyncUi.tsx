@@ -14,7 +14,7 @@ export const SyncPortal: React.FC<{ children: React.ReactNode }> = ({ children }
 
 /**
  * Calls `onEscape` when Escape is pressed while `active`. Only one sync surface should
- * be active at a time (e.g. the settings modal passes `false` while pairing is open).
+ * be active at a time (e.g. the settings modal passes `false` while the share dialog is open).
  */
 export const useEscapeKey = (active: boolean, onEscape: () => void) => {
   const handlerRef = useRef(onEscape);
@@ -78,6 +78,9 @@ export const getSyncNotice = (status: SyncStatus | null): { tone: 'warn' | 'erro
       tone: 'warn',
       text: `Cloudflare's free daily limit is used up. Cloud sync resumes at ${time}. Your changes are saved on this device, and Wi-Fi sync still works.`,
     };
+  }
+  if (status?.last_error && /schema (mismatch|information)/i.test(status.last_error)) {
+    return { tone: 'warn', text: 'This board is used with different versions of Game Note. Update the app on every device to go on syncing. Your changes are saved here.' };
   }
   return status?.last_error ? { tone: 'error', text: status.last_error } : null;
 };

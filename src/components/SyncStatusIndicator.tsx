@@ -189,7 +189,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
                   </div>
                 ))
               ) : (
-                <div className="gn-sync-popover-empty">No devices paired yet.</div>
+                <div className="gn-sync-popover-empty">No other devices yet.</div>
               )}
               {hasOfflinePeers && (
                 <div style={{ padding: '4px 14px 2px' }}>

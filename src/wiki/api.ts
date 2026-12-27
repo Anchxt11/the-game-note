@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { call } from '../services/session';
 import type {
   ArchiveKind,
   ArchivedItem,
@@ -19,49 +19,49 @@ import type {
 /** Tauri commands for wiki entries (see src-tauri/src/wiki_commands.rs). */
 export const wikiApi = {
   /** The game board (top-level board under Home) that a board belongs to. Home resolves to itself (the Shared wiki). */
-  resolveGameBoard: (boardId: string) => invoke<string>('resolve_game_board', { boardId }),
+  resolveGameBoard: (boardId: string) => call<string>('resolve_game_board', { boardId }),
 
-  listTypePacks: () => invoke<TypePackInfo[]>('list_type_packs'),
+  listTypePacks: () => call<TypePackInfo[]>('list_type_packs'),
   /** Installs the default packs the first time a game's wiki is opened. */
-  ensureGameWiki: (gameBoardId: string) => invoke<WikiSchema>('ensure_game_wiki', { gameBoardId }),
-  getWikiSchema: (gameBoardId: string) => invoke<WikiSchema>('get_wiki_schema', { gameBoardId }),
-  installTypePack: (gameBoardId: string, pack: string) => invoke<WikiSchema>('install_type_pack', { gameBoardId, pack }),
+  ensureGameWiki: (gameBoardId: string) => call<WikiSchema>('ensure_game_wiki', { gameBoardId }),
+  getWikiSchema: (gameBoardId: string) => call<WikiSchema>('get_wiki_schema', { gameBoardId }),
+  installTypePack: (gameBoardId: string, pack: string) => call<WikiSchema>('install_type_pack', { gameBoardId, pack }),
 
-  upsertEntryType: (entryType: EntryType) => invoke<void>('upsert_entry_type', { entryType }),
-  upsertEntryField: (field: EntryField) => invoke<void>('upsert_entry_field', { field }),
-  upsertEntryTemplate: (template: EntryTemplate) => invoke<void>('upsert_entry_template', { template }),
-  upsertWikiFolder: (folder: WikiFolder) => invoke<void>('upsert_wiki_folder', { folder }),
+  upsertEntryType: (entryType: EntryType) => call<void>('upsert_entry_type', { entryType }),
+  upsertEntryField: (field: EntryField) => call<void>('upsert_entry_field', { field }),
+  upsertEntryTemplate: (template: EntryTemplate) => call<void>('upsert_entry_template', { template }),
+  upsertWikiFolder: (folder: WikiFolder) => call<void>('upsert_wiki_folder', { folder }),
 
-  upsertEntry: (entry: Entry) => invoke<Entry>('upsert_entry', { entry }),
+  upsertEntry: (entry: Entry) => call<Entry>('upsert_entry', { entry }),
   createEntryFromTemplate: (entry: Entry, templateId: string | null) =>
-    invoke<EntryWithValues>('create_entry_from_template', { entry, templateId }),
+    call<EntryWithValues>('create_entry_from_template', { entry, templateId }),
   /** Pass `null` to clear the value. */
   setEntryValue: (entryId: string, fieldId: string, value: unknown) =>
-    invoke<void>('set_entry_value', { entryId, fieldId, value }),
-  getEntry: (id: string) => invoke<EntryWithValues>('get_entry', { id }),
+    call<void>('set_entry_value', { entryId, fieldId, value }),
+  getEntry: (id: string) => call<EntryWithValues>('get_entry', { id }),
   listEntries: (gameBoardId: string, opts: { typeId?: string | null; sharedBoardId?: string | null } = {}) =>
-    invoke<EntryWithValues[]>('list_entries', {
+    call<EntryWithValues[]>('list_entries', {
       gameBoardId,
       typeId: opts.typeId ?? null,
       sharedBoardId: opts.sharedBoardId ?? null,
     }),
 
   replaceEntryLinks: (sourceKind: 'element' | 'entry', sourceId: string, links: LinkTarget[]) =>
-    invoke<void>('replace_entry_links', { sourceKind, sourceId, links }),
+    call<void>('replace_entry_links', { sourceKind, sourceId, links }),
   /** Full-text search over boards, cards and entries (every word as a prefix, accents ignored). */
-  searchAll: (query: string, limit = 60) => invoke<SearchHit[]>('search_all', { query, limit }),
-  getBacklinks: (entryId: string) => invoke<Backlink[]>('get_backlinks', { entryId }),
+  searchAll: (query: string, limit = 60) => call<SearchHit[]>('search_all', { query, limit }),
+  getBacklinks: (entryId: string) => call<Backlink[]>('get_backlinks', { entryId }),
 
   addRevision: (ownerKind: 'entry' | 'element', ownerId: string, snapshot: unknown, device?: string | null) =>
-    invoke<Revision>('add_revision', { ownerKind, ownerId, snapshot, device: device ?? null }),
+    call<Revision>('add_revision', { ownerKind, ownerId, snapshot, device: device ?? null }),
   listRevisions: (ownerKind: 'entry' | 'element', ownerId: string) =>
-    invoke<Revision[]>('list_revisions', { ownerKind, ownerId }),
-  restoreEntryRevision: (revisionId: string) => invoke<EntryWithValues>('restore_entry_revision', { revisionId }),
+    call<Revision[]>('list_revisions', { ownerKind, ownerId }),
+  restoreEntryRevision: (revisionId: string) => call<EntryWithValues>('restore_entry_revision', { revisionId }),
 
-  archiveEntry: (id: string) => invoke<void>('archive_entry', { id }),
-  archiveEntryType: (id: string) => invoke<void>('archive_entry_type', { id }),
-  listArchive: () => invoke<ArchivedItem[]>('list_archive'),
-  restoreArchived: (kind: ArchiveKind, id: string) => invoke<void>('restore_archived', { kind, id }),
-  purgeArchived: (kind: ArchiveKind, id: string) => invoke<void>('purge_archived', { kind, id }),
-  purgeOldArchive: (days: number) => invoke<number>('purge_old_archive', { days }),
+  archiveEntry: (id: string) => call<void>('archive_entry', { id }),
+  archiveEntryType: (id: string) => call<void>('archive_entry_type', { id }),
+  listArchive: () => call<ArchivedItem[]>('list_archive'),
+  restoreArchived: (kind: ArchiveKind, id: string) => call<void>('restore_archived', { kind, id }),
+  purgeArchived: (kind: ArchiveKind, id: string) => call<void>('purge_archived', { kind, id }),
+  purgeOldArchive: (days: number) => call<number>('purge_old_archive', { days }),
 };

@@ -363,3 +363,43 @@ fn test_restore_backup_into_live_database() {
     drop((db, clone));
     assert_eq!(titles(&Database::open_path(dir.path().join("milanote.db")).unwrap()), ["Before", "Later"]);
 }
+
+#[test]
+fn the_board_on_screen_that_leads_to_a_nested_one() {
+    let db = Database::open_in_memory().unwrap();
+    let ids: Vec<Uuid> = (0..4).map(|_| Uuid::new_v4()).collect();
+    let [home, factory, power, elsewhere] = ids[..] else { unreachable!() };
+    for id in &ids {
+        db.create_board(&Board {
+            id: *id,
+            parent_board_id: None,
+            title: "Board".to_string(),
+            color_theme: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        })
+        .unwrap();
+    }
+    for (on, target) in [(home, factory), (factory, power)] {
+        db.create_element(&Element {
+            id: Uuid::new_v4(),
+            board_id: on,
+            element_type: ElementType::NestedBoard,
+            x: 0.0,
+            y: 0.0,
+            width: 80.0,
+            height: 80.0,
+            z_index: 1,
+            content: json!({ "target_board_id": target.to_string() }),
+            style: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        })
+        .unwrap();
+    }
+    assert_eq!(db.board_leading_to(&home, &factory), Some(factory));
+    assert_eq!(db.board_leading_to(&home, &power), Some(factory));
+    assert_eq!(db.board_leading_to(&factory, &power), Some(power));
+    assert_eq!(db.board_leading_to(&power, &home), None);
+    assert_eq!(db.board_leading_to(&home, &elsewhere), None);
+}

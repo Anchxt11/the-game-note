@@ -566,6 +566,7 @@ impl Database {
         // Wiki entries (types, fields, templates, entries, values, folders, links, revisions).
         crate::wiki::init_wiki_schema(&conn)?;
         crate::search::init_search_schema(&conn)?;
+        crate::card_edits::init_card_edit_schema(conn)?;
 
         crate::sync::cursors::init_cursor_tables(&conn)?;
 
@@ -636,6 +637,29 @@ impl Database {
             .optional()?
             .ok_or_else(|| AppError::NotFound(format!("Board not found: {}", id)))?;
         Ok(board)
+    }
+
+    /// The board directly inside `outer` that `inner` is, or is somewhere inside of.
+    pub fn board_leading_to(&self, outer: &Uuid, inner: &Uuid) -> Option<Uuid> {
+        let conn = self.conn.lock().unwrap();
+        // Follows the cards, because that is where people see a board.
+        let mut parent_of = conn
+            .prepare(
+                "SELECT board_id FROM elements
+                 WHERE element_type = 'nested_board' AND archived_at IS NULL
+                   AND (id = ?1 OR id = ?2 OR json_extract(content, '$.target_board_id') = ?2)",
+            )
+            .ok()?;
+        let mut board = *inner;
+        // Bounded, because two people moving boards at once could leave a circle.
+        for _ in 0..64 {
+            let parent: Uuid = parent_of.query_row(params![board, board.to_string()], |row| row.get(0)).ok()?;
+            if parent == *outer {
+                return Some(board);
+            }
+            board = parent;
+        }
+        None
     }
 
     pub fn list_boards(&self, parent_board_id: Option<&Uuid>) -> Result<Vec<Board>> {
@@ -814,13 +838,18 @@ impl Database {
 
     pub fn create_element(&self, element: &Element) -> Result<()> {
         let conn = self.conn.lock().unwrap();
+        let exists: bool = conn.query_row(
+            "SELECT count(*) > 0 FROM elements WHERE id = ?1 OR id = ?2",
+            params![element.id, element.id.to_string()],
+            |r| r.get(0),
+        )?;
         conn.execute(
-            // Upsert: re-creating an archived element (undo after delete) brings it back.
+            // Upsert: re-creating an archived element brings it back.
             "INSERT INTO elements (id, board_id, element_type, x, y, width, height, z_index, content, style, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET board_id = excluded.board_id, element_type = excluded.element_type,
                x = excluded.x, y = excluded.y, width = excluded.width, height = excluded.height,
-               z_index = excluded.z_index, content = excluded.content, style = excluded.style,
+               z_index = excluded.z_index,
                updated_at = excluded.updated_at, archived_at = NULL",
             params![
                 element.id,
@@ -837,6 +866,10 @@ impl Database {
                 element.updated_at,
             ],
         )?;
+        drop(conn);
+        if exists {
+            self.update_element_content(&element.id, &element.content, element.style.as_ref())?;
+        }
         Ok(())
     }
 
@@ -923,14 +956,8 @@ impl Database {
         content: &JsonValue,
         style: Option<&JsonValue>,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        conn.execute(
-            "UPDATE elements SET content = ?1, style = ?2, updated_at = ?3 WHERE id = ?4 OR id = ?5",
-            params![content, style, now, id, id_str],
-        )?;
-        Ok(())
+        let style = style.cloned().unwrap_or_default();
+        self.edit_element(id, Some((None, content)), Some((None, &style)), "")
     }
 
     pub fn update_element_style(
@@ -938,14 +965,8 @@ impl Database {
         id: &Uuid,
         style: Option<&JsonValue>,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        let now = Utc::now();
-        let id_str = id.to_string();
-        conn.execute(
-            "UPDATE elements SET style = ?1, updated_at = ?2 WHERE id = ?3 OR id = ?4",
-            params![style, now, id, id_str],
-        )?;
-        Ok(())
+        let style = style.cloned().unwrap_or_default();
+        self.edit_element(id, None, Some((None, &style)), "")
     }
 
     pub fn update_element_board_id(
@@ -968,6 +989,7 @@ impl Database {
         let id_str = id.to_string();
         conn.execute("DELETE FROM task_list_items WHERE element_id = ?1 OR element_id = ?2", params![id, id_str])?;
         conn.execute("DELETE FROM connectors WHERE from_element_id = ?1 OR from_element_id = ?2 OR to_element_id = ?1 OR to_element_id = ?2", params![id, id_str])?;
+        conn.execute("DELETE FROM card_edits WHERE element_id = ?1", params![id_str])?;
         let affected = conn.execute("DELETE FROM elements WHERE id = ?1 OR id = ?2", params![id, id_str])?;
         if affected == 0 {
             return Err(AppError::NotFound(format!("Element not found: {}", id)));

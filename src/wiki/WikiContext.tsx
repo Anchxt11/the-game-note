@@ -1,3 +1,4 @@
+import { FLUSH_EVENT } from '../services/session';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveBoardId } from '../services/ipc';
 import { wikiApi } from './api';
@@ -319,15 +320,17 @@ export const useWikiData = (currentBoardId: string, opts: { onEntryArchived?: (e
     setOpenEntryId((cur) => (cur === id ? null : cur));
   }, [flushEntry]);
 
-  // Save pending edits when the window closes, or when Android puts the app in the background
+  // Save pending edits when the window or the board closes, or when Android puts the app in the background
   // (it may be ended there without any further event).
   useEffect(() => {
     const flushAll = () => { saveTimers.current.forEach((t, id) => { clearTimeout(t); flushEntry(id); }); };
     const onVisibility = () => { if (document.visibilityState === 'hidden') flushAll(); };
     window.addEventListener('beforeunload', flushAll);
+    window.addEventListener(FLUSH_EVENT, flushAll);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('beforeunload', flushAll);
+      window.removeEventListener(FLUSH_EVENT, flushAll);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [flushEntry]);

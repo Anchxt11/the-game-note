@@ -94,8 +94,8 @@ export const useSimData = ({ elements, currentBoardId, onLocalContentChange, onC
     return new SimRegistry([...currentDefs, ...otherBoards.filter((e) => !currentIds.has(e.id))]);
   }, [currentDefs, otherBoards]);
 
-  const latest = useRef({ elements, onLocalContentChange, onCreateRecordCard, onRemoteWrite });
-  latest.current = { elements, onLocalContentChange, onCreateRecordCard, onRemoteWrite };
+  const latest = useRef({ elements, otherBoards, onLocalContentChange, onCreateRecordCard, onRemoteWrite });
+  latest.current = { elements, otherBoards, onLocalContentChange, onCreateRecordCard, onRemoteWrite };
 
   const updateContent = useCallback((id: string, content: Record<string, any>) => {
     const { elements: els, onLocalContentChange: local, onRemoteWrite: remote } = latest.current;
@@ -103,8 +103,9 @@ export const useSimData = ({ elements, currentBoardId, onLocalContentChange, onC
       local(id, content);
       return;
     }
+    const base = latest.current.otherBoards.find((e) => e.id === id)?.content;
     setOtherBoards((prev) => prev.map((e) => (e.id === id ? { ...e, content } : e)));
-    ipcService.updateElementContent(id, content).then(remote).catch((err) => console.error('Failed to save design data:', err));
+    ipcService.updateElementContent(id, content, base).then(remote).catch((err) => console.error('Failed to save design data:', err));
   }, []);
 
   const createRecordCard = useCallback((collectionId: string, rowId: string, at: { x: number; y: number }) => {

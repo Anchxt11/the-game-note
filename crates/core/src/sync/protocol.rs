@@ -178,7 +178,7 @@ pub fn validate_crr_table_and_column(table: &str, cid: &str) -> Result<(), Proto
     // In cr-sqlite, cid "-1" represents a row-level delete tombstone metadata entry.
     if cid == "-1" {
         match table {
-            "boards" | "elements" | "task_list_items" | "connectors" | "entry_types" | "entry_fields"
+            "boards" | "elements" | "card_edits" | "task_list_items" | "connectors" | "entry_types" | "entry_fields"
             | "entry_templates" | "entries" | "entry_values" | "wiki_folders" | "wiki_packs" => return Ok(()),
             _ => return Err(ProtocolError::InvalidPayload(format!("Unknown CRR table: {}", table))),
         }
@@ -194,6 +194,10 @@ pub fn validate_crr_table_and_column(table: &str, cid: &str) -> Result<(), Proto
             "id" | "board_id" | "element_type" | "x" | "y" | "width" | "height" | "z_index"
             | "content" | "style" | "created_at" | "updated_at" | "archived_at" => Ok(()),
             _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'elements'", cid))),
+        },
+        "card_edits" => match cid {
+            "element_id" | "part" | "site" | "data" => Ok(()),
+            _ => Err(ProtocolError::InvalidPayload(format!("Unknown column '{}' for table 'card_edits'", cid))),
         },
         "task_list_items" => match cid {
             "id" | "element_id" | "text" | "is_checked" | "order_index" => Ok(()),

@@ -62,6 +62,7 @@ async fn test_http_client_encrypted_sync_with_server() {
         auth_token: Some(token.clone()),
         device_name: Some("Laptop Hub".to_string()),
         sync_keys: Some(sync_keys.clone()),
+        presence: None,
         on_change_applied: None,
     };
 
@@ -145,6 +146,7 @@ async fn test_sync_coordinator_failover_and_pause() {
         auth_token: Some(token.clone()),
         device_name: Some("Laptop Hub".to_string()),
         sync_keys: Some(sync_keys.clone()),
+        presence: None,
         on_change_applied: None,
     };
 
@@ -238,6 +240,7 @@ async fn test_sync_coordinator_resolves_placeholder_site_id() {
         auth_token: Some(token.clone()),
         device_name: Some("Laptop Hub".to_string()),
         sync_keys: Some(sync_keys.clone()),
+        presence: None,
         on_change_applied: None,
     };
 

@@ -39,40 +39,43 @@ Download `GameNote-<version>-universal.apk` directly to your phone:
 
 ---
 
-## 🔄 Device Pairing & Real-Time Sync
+## 🔄 Accounts, Boards & Real-Time Sync
 
 GameNote features an encrypted **Zero-Knowledge Sync Engine** powered by `cr-sqlite` (Conflict-free Replicated Relations). Sync works across Linux, Windows and Android devices seamlessly.
 
-### How Device Pairing Works
-GameNote uses a **Shared Vault / Cryptographic Secret** model:
-- **Same Pairing Secret** = Devices belong to the same workspace and share all boards.
-- **Different Pairing Secrets** = Devices are completely private and isolated from each other.
+### Your Account and Your Boards
+- **Account** — Pick a username when the app opens. It is stored on your device and shown on your comments. There is no password, so it's a name tag rather than a lock.
+- **Your board** — Your own space: Home, its nested boards and its wiki. It stays on your device until you share it.
+- **Collaborated boards** — Boards other people shared with you. Join as many as you like.
 
----
+Every board has its own database and its own encryption key, so nothing moves from one to another unless you copy and paste it. The button at the top left (**Boards** on Android) takes you back to the opening screen.
 
-### Sync Modes
+Only the open board syncs live. The others are checked every few minutes and show **New changes** when there is something to see.
 
-#### Mode 1: Local Wi-Fi (P2P LAN) — *Zero Cloud, 100% Free*
-If your devices (e.g. your laptop and your Android phone) are connected to the same Wi-Fi network:
-1. On your computer: Open **Settings $\rightarrow$ Device Pairing & Sync $\rightarrow$ Start Pairing**.
-2. On your phone: Tap the **Sync & Pairing** icon in the bottom navigation bar.
-3. Scan the QR code displayed on your screen (or copy/paste the Pairing Code).
-4. Tap **Pair Device**.
-> **That's it!** GameNote uses mDNS auto-discovery on your local network (ports 19841/19842) to sync peer-to-peer. It requires **no internet connection**, consumes **zero cloud quota**, and transfers data directly device-to-device.
+### Share a Board
+1. Open the board, then **Settings → Share**.
+2. Send the link, or show the QR code. Both hold the relay address and the board's key, so **anyone who has them can read and edit the whole board**.
+3. The other person chooses **Join a board** on the opening screen, then pastes the link or scans the code.
 
----
+To use your own board on a second device, choose **It's on my other device** there and use the same link.
 
-#### Mode 2: Remote Collaboration Across Different Networks (Cloudflare Mailbox)
-When devices are on different networks (e.g. collaborating with a team member in another city or accessing your boards on cellular data):
+### Two Ways to Sync
 
-1. **Host an Invite**:
-   - Turn **Cloud Relay** ON in **Settings $\rightarrow$ Sync Settings**.
-   - Click **Start Pairing** and send the generated Pairing Code to your collaborator.
-2. **Collaborator Joins**:
-   - The collaborator opens GameNote, opens **Device Pairing & Sync**, and pastes the code.
-   - Their app automatically connects to the same encrypted channel and pulls down the workspace boards.
-3. **End-to-End Encryption (E2EE)**:
-   - All note texts, element positions, and images are encrypted with **XChaCha20-Poly1305** before leaving your device. The cloud relay only routes ciphertext blobs and cannot read your notes.
+- **Local Wi-Fi** — Devices on the same network find each other and sync directly, with no internet connection and no cloud quota. Without a relay, people can only join while they are on your Wi-Fi and you have the board open.
+- **Cloud relay** — For people on other networks. Enter your relay's address when you create your board, or later in **Settings → Cloud relay**. Your collaborators don't need a relay of their own: they use yours through the link. Opening **Share** puts a full copy of the board on the relay, so people can join while you're offline.
+
+Everything sent through a relay is encrypted with **XChaCha20-Poly1305** before it leaves your device. The relay only passes on ciphertext and cannot read your notes. Image files are only transferred over local Wi-Fi.
+
+### Editing Together
+Every comment, to-do and table cell is saved separately, so people can change different things on the same card at the same time. If two people change the *same* text, the newest edit is shown and the card gets a **2 versions** mark. Open it to read, copy or restore the other text. This also works for edits made offline. Undo only takes back your own changes.
+
+### See Who Is Working Where
+A small round pin with a person's initial sits on the card they have selected or are editing. If they are inside a nested board, the pin is on that board's card. Pins go away when people move on, close the board or do nothing for five minutes. They are encrypted, sent directly and never saved.
+
+Over the cloud this needs an up-to-date relay. If yours is older, deploy it once more with the steps below. Its address, your links and your boards stay the same.
+
+### Updating from an Earlier Version
+Your existing boards stay where they are and keep syncing. If they were synced with other devices, the app asks once whose they are: choose **They're mine** if you started them, or **Someone else's** if you joined them. Everyone has to update: a board only syncs between devices that run the same version of its data format. Until then changes are kept on each device.
 
 ---
 
@@ -98,7 +101,7 @@ Deployed gamenote-mailbox triggers:
   https://gamenote-mailbox.<your-subdomain>.workers.dev
 ```
 
-Copy that URL into GameNote: **Settings $\rightarrow$ Cloud Relay Endpoint URL $\rightarrow$ Enable Cloud Relay**.
+Enter that URL when you create your board, or in **Settings → Cloud relay** for a board you already have.
 
 #### Syncing on Local WIFI/LAN
 
@@ -156,7 +159,9 @@ Windows:  %APPDATA%\com.anchit.gameNote\
 - `milanote.db` — Main SQLite database (contains all boards, notes, cards, and CRDT change history).
 - `files/` — Content-addressed image and media storage.
 - `backups/` — Automated rolling daily backups (rotates last 7 days of snapshots).
-- `sync_secret.key` — Your private 32-byte master encryption key.
+- `sync_secret.key` — The board's private 32-byte encryption key.
+- `spaces.json` — The accounts on this device and the boards each one has.
+- `spaces/<id>/` — One folder per additional board, each with its own database, files, backups and key.
 
 You can also create and export a manual database snapshot at any time from **Settings $\rightarrow$ Backups $\rightarrow$ Create & Export Backup**.
 

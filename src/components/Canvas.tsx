@@ -2,6 +2,8 @@ import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMe
 import { flushSync } from 'react-dom';
 import { UnsortedDrawer } from './UnsortedDrawer';
 import { invoke } from '@tauri-apps/api/core';
+import { CommentAuthor, useCommentAuthor } from '../utils/commentAuthor';
+import { CommentAvatar } from './CommentAvatar';
 import { CommentCard } from './CommentCard';
 import { TaskListCard } from './TaskListCard';
 import { VariableCard } from './sim/VariableCard';
@@ -21,6 +23,8 @@ import { isTouchPrimary, isAndroid, isPhoneScreen, isTablet, isAndroidTablet, ge
 import {
   CanvasViewApi, MAX_SCALE, Point, Rect, anyVisible, boundsOf, centerPanFor, fitScale, loadView, measureCards, minScaleFor, saveView,
 } from '../utils/canvasView';
+import { VersionsBadge } from './VersionsDialog';
+import { PresencePins } from './PresencePins';
 import { saveSelection, restoreSelection, SavedSelection } from '../utils/selectionUtils';
 import {
   FolderPlus,
@@ -1010,6 +1014,11 @@ export interface CanvasProps {
   onUpdateElementPositions: (updates: ElementPositionUpdate[]) => void;
   onContentChange: (id: string, newContent: Record<string, any>) => void;
   onStyleChange?: (id: string, newStyle: Record<string, any>) => void;
+  /** How many versions the texts of a card have, by card. Cards that aren't listed have one. */
+  versionCounts: Record<string, number>;
+  onOpenVersions: (id: string) => void;
+  /** Names of the other people who are on a card right now, by card. */
+  pins: Record<string, string[]>;
   onContextMenu: (e: React.MouseEvent, element: Element | null, canvasPos?: { x: number; y: number }, tableSubTarget?: TableSubTarget) => void;
   onOpenBoard: (boardId: string, keepSelection?: boolean) => void;
   onMoveElementToBoard?: (elementId: string, targetBoardId: string, x?: number, y?: number, isFromBreadcrumb?: boolean, isEnterHover?: boolean) => void;
@@ -1073,8 +1082,9 @@ const InlineCommentBubble: React.FC<{
   const [isReplying, setIsReplying] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const messages: Array<{ id: string; author: string; text: string; time?: string; edited?: boolean }> =
+  const messages: Array<CommentAuthor & { id: string; text: string; time?: string; edited?: boolean }> =
     (targetEl.content?.inline_comments && targetEl.content.inline_comments[activeInlineComment.commentId]) || [];
+  const me = useCommentAuthor(messages.length, draft !== '');
 
   const showInputBox = messages.length === 0 || isReplying;
 
@@ -1083,7 +1093,7 @@ const InlineCommentBubble: React.FC<{
     if (!draft.trim()) return;
     const newMsg = {
       id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      author: 'A',
+      ...me,
       text: draft.trim(),
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
@@ -1129,9 +1139,7 @@ const InlineCommentBubble: React.FC<{
         <div className="comment-messages-list" style={{ maxHeight: '220px', overflowY: 'auto' }}>
           {messages.map((msg) => (
             <div key={msg.id} className="comment-message-item">
-              <div className="comment-avatar-circle" style={{ width: 28, height: 28, fontSize: 13 }}>
-                {msg.author || 'A'}
-              </div>
+              <CommentAvatar author={msg} small />
               <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', flexGrow: 1 }}>
                 {editingMsgId === msg.id ? (
                   <div className="comment-edit-row">
@@ -1173,6 +1181,7 @@ const InlineCommentBubble: React.FC<{
                   </div>
                 ) : (
                   <>
+                    {msg.author_name && <span className="comment-author-name">{msg.author_name}</span>}
                     <div className="comment-message-bubble">
                       {msg.text}
                     </div>
@@ -1214,7 +1223,7 @@ const InlineCommentBubble: React.FC<{
       )}
       {showInputBox && (
         <div className="comment-input-row">
-          <div className="comment-avatar-circle">A</div>
+          <CommentAvatar author={me} />
           <div className="comment-input-box-container">
             <input
               ref={inputRef}
@@ -1256,6 +1265,9 @@ export const Canvas: React.FC<CanvasProps> = ({
   selectedIds = [],
   selectedTableCells = null,
   onSelectTableCells = () => {},
+  versionCounts,
+  onOpenVersions,
+  pins,
   editingElementId = null,
   renamingLinkId = null,
   onSetRenamingLink = () => {},
@@ -4887,6 +4899,11 @@ export const Canvas: React.FC<CanvasProps> = ({
     };
   }, []);
 
+  const renderVersionsBadge = (el: Element) =>
+    versionCounts[el.id] ? <VersionsBadge count={versionCounts[el.id]} onOpen={() => onOpenVersions(el.id)} /> : null;
+
+  const renderPins = (el: Element) => (pins[el.id] ? <PresencePins names={pins[el.id]} /> : null);
+
   const renderCardContent = (el: Element, inColumn: boolean = false, customMouseDown?: (e: React.MouseEvent, el: Element) => void) => {
     const {
       handleElementMouseDown, handleQuickConnectStart, handleDetachOrMergeTask, isTouchHoldContextMenu,
@@ -5718,6 +5735,8 @@ export const Canvas: React.FC<CanvasProps> = ({
               onContextMenu(e, el);
             }}
           >
+            {renderVersionsBadge(el)}
+            {renderPins(el)}
             {Boolean(el.style?.top_strip_color) && (
               <div className="note-top-strip-bar" style={{ backgroundColor: el.style?.top_strip_color }} />
             )}
@@ -5939,6 +5958,8 @@ export const Canvas: React.FC<CanvasProps> = ({
               onContextMenu(e, el);
             }}
           >
+            {renderVersionsBadge(el)}
+            {renderPins(el)}
             <div className="board-icon-badge" style={{ background: boardBg, position: 'relative', overflow: 'hidden' }}>
               <BoardIconRenderer
                 iconName={badge.iconName}
@@ -6128,6 +6149,8 @@ export const Canvas: React.FC<CanvasProps> = ({
         }}
         {...pointerHandlers}
         >
+          {renderVersionsBadge(el)}
+            {renderPins(el)}
           {Boolean(topStrip) && !isComment && (
             <div className="note-top-strip-bar" style={{ backgroundColor: topStrip }} />
           )}
@@ -6198,7 +6221,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       (el.element_type === 'table' && (isSelected || isEditing));
     const isHoverTarget = Boolean(hoveredBoardId) && (hoveredBoardId === el.id || hoveredBoardId === el.content?.target_board_id);
     const view = [
-      inColumn, isSelected, isEditing, isHoverTarget,
+      inColumn, isSelected, isEditing, isHoverTarget, versionCounts[el.id] || '', pins[el.id]?.join('\n') || '',
       renamingLinkId === el.id,
       dragOverTaskListId === el.id,
       drawing?.element?.id === el.id,

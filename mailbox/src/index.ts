@@ -28,6 +28,17 @@ export default {
       );
     }
 
+    // Share links start with this address. The app reads them; this is for people who click one.
+    if (url.pathname === "/join") {
+      return new Response(
+        `<!doctype html><meta name="viewport" content="width=device-width"><title>Game Note board</title>
+<body style="font:16px/1.5 system-ui;max-width:26rem;margin:15vh auto;padding:0 1rem">
+<h1 style="font-size:1.4rem">This link opens a Game Note board</h1>
+<p>Copy the whole link from the address bar, open Game Note, choose <b>Join a board</b> and paste it there.</p>`,
+        { headers: { "Content-Type": "text/html; charset=utf-8" } }
+      );
+    }
+
     const auth = request.headers.get("Authorization");
     if (!auth || !auth.startsWith("Bearer ")) {
       return Response.json(

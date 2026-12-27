@@ -17,8 +17,13 @@ import { ContextMenu } from './components/ContextMenu';
 import { MobileBottomBar } from './components/MobileBottomBar';
 import { SyncStatusIndicator } from './components/SyncStatusIndicator';
 import { SyncSettingsModal } from './components/SyncSettingsModal';
+import { ShareDialog } from './components/ShareDialog';
 import { isPhoneScreen, isTouchPrimary, isTablet, isAndroid, isAndroidTablet, getDeviceCategory } from './utils/platform';
-import { ipcService, syncService, resolveBoardId, CANONICAL_ROOT_BOARD_ID, hasRecentLocalWrites } from './services/ipc';
+import { ipcService, syncService, resolveBoardId, CANONICAL_ROOT_BOARD_ID, hasRecentLocalWrites, type CardConflict } from './services/ipc';
+import { differenceBetween, includeOthersChanges } from './utils/boardHistory';
+import { usePresence } from './utils/presence';
+import { VersionsDialog } from './components/VersionsDialog';
+import { currentSpace, leaveBoard, sessionApi, spaceStorage } from './services/session';
 import { imageCache } from './services/imageCache';
 import { getBoardThemeForTitle } from './utils/boardIconUtils';
 import { getConnectedLinesToDelete, pruneOrphanedLines } from './utils/lineUtils';
@@ -37,7 +42,8 @@ import {
   ChevronLeft,
   UserPlus,
   Minimize2,
-  ArrowLeft
+  ArrowLeft,
+  LayoutGrid
 } from 'lucide-react';
 import { SimProvider, useSimData, withUniqueSimName } from './sim/SimContext';
 import { SimRegistry, EMPTY_REGISTRY } from './sim/registry';
@@ -63,6 +69,37 @@ const OpenSketch: React.FC<{ element: Element; onSave: (base: Stroke[], strokes:
   return <Sketchpad strokes={base} page={page} unit={1.5} onSave={(strokes) => onSave(base, strokes)} onClose={onClose} />;
 };
 
+const CLIPBOARD_KEY = 'milanote_clipboard';
+const CLIPBOARD_SPACE_KEY = 'gn_clipboard_space';
+
+/** The clipboard outlives the board it was filled on, so cards can be pasted into another one. */
+const rememberClipboard = (copies: Element[]) => {
+  try {
+    localStorage.setItem(CLIPBOARD_KEY, JSON.stringify(copies));
+    localStorage.setItem(CLIPBOARD_SPACE_KEY, currentSpace()?.id || '');
+  } catch { /* storage full: pasting still works until the app closes */ }
+};
+
+/**
+ * Makes copied cards fit this board space when they come from another one. Their images are
+ * copied over. Nested boards and wiki entries are left out, because what they open isn't here.
+ */
+const adoptClipboard = async (items: Element[]): Promise<Element[]> => {
+  const from = localStorage.getItem(CLIPBOARD_SPACE_KEY);
+  if (!from || from === currentSpace()?.id) return items;
+  return Promise.all(items
+    .filter((el) => el.element_type !== 'nested_board' && el.element_type !== 'entry')
+    .map(async (el) => {
+      if (!el.content?.file_id) return el;
+      try {
+        return { ...el, content: { ...el.content, file_id: await sessionApi.copyImageFrom(from, el.content.file_id) } };
+      } catch (e) {
+        console.error('An image could not be copied from the other board:', e);
+        return el;
+      }
+    }));
+};
+
 export const App: React.FC = () => {
   const [elements, setElements] = useState<Element[]>([]);
   const [activeTool, setActiveTool] = useState<ToolType>('select');
@@ -79,6 +116,7 @@ export const App: React.FC = () => {
   const [loadedBoardId, setLoadedBoardId] = useState<string | null>(null);
   const [isUnsortedDrawerOpen, setIsUnsortedDrawerOpen] = useState(false);
   const [isSyncSettingsOpen, setIsSyncSettingsOpen] = useState(false);
+  const [isShareOpen, setIsShareOpen] = useState(false);
   const [selectedTableCells, setSelectedTableCells] = useState<{ tableId: string; cellIndices: number[] } | null>(null);
   const pendingUnsortedBoardsRef = useRef<Set<string>>(new Set());
   // Project-wide design data (variables, curves, collections); filled in by useSimData below.
@@ -102,7 +140,7 @@ export const App: React.FC = () => {
   }, []);
   const [clipboardElements, setClipboardElements] = useState<Element[]>(() => {
     try {
-      const stored = localStorage.getItem('milanote_clipboard');
+      const stored = localStorage.getItem(CLIPBOARD_KEY);
       return stored ? JSON.parse(stored) : [];
     } catch { return []; }
   });
@@ -110,7 +148,7 @@ export const App: React.FC = () => {
   // Active Board Navigation
   const [currentBoardId, setCurrentBoardId] = useState<string>(() => {
     try {
-      const stored = localStorage.getItem('milanote_current_board');
+      const stored = spaceStorage.getItem('milanote_current_board');
       if (stored && stored !== 'root-board' && stored !== '00000000-0000-0000-0000-000000000001') {
         return stored;
       }
@@ -133,7 +171,7 @@ export const App: React.FC = () => {
   wikiRef.current = wiki;
   const [boardHistory, setBoardHistory] = useState<Array<{ id: string; title: string }>>(() => {
     try {
-      const stored = localStorage.getItem('milanote_board_history');
+      const stored = spaceStorage.getItem('milanote_board_history');
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -154,11 +192,11 @@ export const App: React.FC = () => {
   });
   
   useEffect(() => {
-    localStorage.setItem('milanote_current_board', currentBoardId);
+    spaceStorage.setItem('milanote_current_board', currentBoardId);
   }, [currentBoardId]);
 
   useEffect(() => {
-    localStorage.setItem('milanote_board_history', JSON.stringify(boardHistory));
+    spaceStorage.setItem('milanote_board_history', JSON.stringify(boardHistory));
   }, [boardHistory]);
 
   useEffect(() => {
@@ -213,47 +251,59 @@ export const App: React.FC = () => {
     setRedoStack([]);
   }, []);
 
-  const handleUndo = useCallback(async () => {
-    if (undoStack.length === 0) return;
-    const previousState = undoStack[undoStack.length - 1];
-    const nextUndo = undoStack.slice(0, -1);
+  /** Takes this person's last step back (undo) or makes it again (redo). */
+  const stepThroughHistory = useCallback(async (steps: Element[][], setSteps: typeof setUndoStack, setOpposite: typeof setUndoStack) => {
+    // Steps that others' changes have made pointless are skipped.
+    let left = steps;
+    let difference: ReturnType<typeof differenceBetween> = null;
+    let target: Element[] = elements;
+    while (left.length > 0 && !difference) {
+      target = left[left.length - 1];
+      left = left.slice(0, -1);
+      difference = differenceBetween(elements, target);
+    }
     historyGroupRef.current = null;
+    setSteps(left);
+    if (!difference) return;
 
-    setUndoStack(nextUndo);
-    setRedoStack((prev) => [elements, ...prev]);
-    setElements(previousState);
+    setOpposite((prev) => [...prev, elements]);
+    setElements(target);
     setSelectedElementId(null);
     setSelectedIds([]);
     setEditingElementId(null);
     setContextMenu(null);
 
     try {
-      await ipcService.syncBoardState(currentBoardId, previousState);
+      await ipcService.changeElements(currentBoardId, difference.from, difference.to);
     } catch (e) {
-      console.error('Failed to sync undo state:', e);
+      console.error('Failed to save undo or redo:', e);
     }
-  }, [undoStack, elements, currentBoardId]);
+  }, [elements, currentBoardId]);
 
-  const handleRedo = useCallback(async () => {
-    if (redoStack.length === 0) return;
-    const nextState = redoStack[0];
-    const nextRedo = redoStack.slice(1);
-    historyGroupRef.current = null;
+  const handleUndo = useCallback(() => stepThroughHistory(undoStack, setUndoStack, setRedoStack), [stepThroughHistory, undoStack]);
+  const handleRedo = useCallback(() => stepThroughHistory(redoStack, setRedoStack, setUndoStack), [stepThroughHistory, redoStack]);
 
-    setRedoStack(nextRedo);
-    setUndoStack((prev) => [...prev, elements]);
-    setElements(nextState);
-    setSelectedElementId(null);
-    setSelectedIds([]);
-    setEditingElementId(null);
-    setContextMenu(null);
-
+  /** Texts on this board with more than one version, by card. */
+  const [conflicts, setConflicts] = useState<Record<string, CardConflict[]>>({});
+  const [versionsOf, setVersionsOf] = useState<string | null>(null);
+  const loadConflicts = useCallback(async (boardId: string) => {
     try {
-      await ipcService.syncBoardState(currentBoardId, nextState);
+      const found = await ipcService.getCardConflicts(boardId);
+      if (currentBoardIdRef.current !== boardId) return;
+      const byCard: Record<string, CardConflict[]> = {};
+      found.forEach((c) => { (byCard[c.element_id] ||= []).push(c); });
+      setConflicts((prev) => (JSON.stringify(prev) === JSON.stringify(byCard) ? prev : byCard));
+      setVersionsOf((id) => (id && byCard[id] ? id : null));
     } catch (e) {
-      console.error('Failed to sync redo state:', e);
+      console.error('Failed to look for versions:', e);
     }
-  }, [redoStack, elements, currentBoardId]);
+  }, []);
+  const versionCounts = useMemo(
+    () => Object.fromEntries(Object.entries(conflicts).map(([id, list]) => [id, 1 + Math.max(...list.map((c) => c.others.length))])),
+    [conflicts],
+  );
+
+  const pins = usePresence(currentBoardId, editingElementId || selectedElementId || selectedIds[0] || null, elements);
 
   const loadElements = useCallback(async (boardId: string) => {
     try {
@@ -267,10 +317,11 @@ export const App: React.FC = () => {
       setLoadedBoardId(boardId);
       setUndoStack([]);
       setRedoStack([]);
+      loadConflicts(boardId);
     } catch (e) {
       console.error('Failed to load elements:', e);
     }
-  }, []);
+  }, [loadConflicts]);
 
   // Kept the same while the elements are, so the canvas doesn't re-measure every card on each click.
   const canvasElements = useMemo(() => elements.filter((el) => !el.style?.is_unsorted), [elements]);
@@ -281,7 +332,7 @@ export const App: React.FC = () => {
     loadElements(currentBoardId);
     syncService.triggerSync().catch((e) => console.warn('Background sync note:', e));
     try {
-      let savedBg = localStorage.getItem(`milanote_bg_${currentBoardId}`) || 'rgb(35, 35, 35)';
+      let savedBg = spaceStorage.getItem(`milanote_bg_${currentBoardId}`) || 'rgb(35, 35, 35)';
       if (savedBg === '#1f2125') savedBg = 'rgb(35, 35, 35)';
       document.documentElement.style.setProperty('--milanote-canvas-bg', savedBg);
     } catch {}
@@ -292,6 +343,12 @@ export const App: React.FC = () => {
 
   const editingElementIdRef = useRef(editingElementId);
   editingElementIdRef.current = editingElementId;
+
+  /** What is on screen, including edits React hasn't rendered yet. */
+  const elementsRef = useRef(elements);
+  elementsRef.current = elements;
+  /** A card changed elsewhere while somebody typed in it here; it is updated when they stop. */
+  const heldBackRef = useRef(false);
 
   // Phase 5: Reactive UI refresh when background sync merges changes (Task 5.9)
   const refreshRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -318,26 +375,33 @@ export const App: React.FC = () => {
         return;
       }
       setLoadedBoardId(activeBoardId);
-      setElements((prev) => {
-        const editingId = editingElementIdRef.current;
-        const prevById = new Map(prev.map((p) => [p.id, p]));
-        let changed = validElements.length !== prev.length;
-        const next = validElements.map((d, i) => {
-          const old = prevById.get(d.id);
-          if (old && d.id === editingId) {
-            if (prev[i] !== old) changed = true;
-            return old;
-          }
-          // Reuse the existing object when nothing changed so React can skip work.
-          if (old && JSON.stringify(old) === JSON.stringify(d)) {
-            if (prev[i] !== old) changed = true;
-            return old;
-          }
-          changed = true;
-          return d;
-        });
-        return changed ? next : prev;
+      const editingId = editingElementIdRef.current;
+      const focusedId = document.activeElement?.closest('input, textarea, [contenteditable="true"]')
+        ?.closest('[id^="milanote-el-"]')?.id.slice('milanote-el-'.length);
+      const prev = elementsRef.current;
+      const prevById = new Map(prev.map((p) => [p.id, p]));
+      let changed = validElements.length !== prev.length;
+      heldBackRef.current = false;
+      const next = validElements.map((d, i) => {
+        const old = prevById.get(d.id);
+        // Reuse the existing object when nothing changed so React can skip work.
+        const isSame = Boolean(old) && JSON.stringify(old) === JSON.stringify(d);
+        const isHeld = Boolean(old) && !isSame && (d.id === editingId || d.id === focusedId);
+        if (isHeld) heldBackRef.current = true;
+        if (old && (isSame || isHeld)) {
+          if (prev[i] !== old) changed = true;
+          return old;
+        }
+        changed = true;
+        return d;
       });
+      if (changed) {
+        // What arrived isn't this person's to undo.
+        setUndoStack((steps) => includeOthersChanges(steps, prev, next));
+        setRedoStack((steps) => includeOthersChanges(steps, prev, next));
+        setElements(next);
+      }
+      loadConflicts(activeBoardId);
       // Also update board title if it was modified remotely
       try {
         const allBoards = await ipcService.listBoards(null);
@@ -358,6 +422,15 @@ export const App: React.FC = () => {
     }
   }, []);
   refreshCurrentBoardElementsRef.current = refreshCurrentBoardElements;
+
+  useEffect(() => {
+    const showHeldBack = () => {
+      if (heldBackRef.current) setTimeout(() => refreshCurrentBoardElementsRef.current(), 50);
+    };
+    showHeldBack();
+    document.addEventListener('focusout', showHeldBack);
+    return () => document.removeEventListener('focusout', showHeldBack);
+  }, [editingElementId]);
 
   // Initial check to normalize root board title to 'Home' across all platforms
   useEffect(() => {
@@ -531,7 +604,7 @@ export const App: React.FC = () => {
     if (idsToCopy.length === 0) return;
     const copies = elements.filter((el) => idsToCopy.includes(el.id)).map((el) => JSON.parse(JSON.stringify(el)));
     setClipboardElements(copies);
-    try { localStorage.setItem('milanote_clipboard', JSON.stringify(copies)); } catch {}
+    rememberClipboard(copies);
   }, [selectedIds, selectedElementId, elements, contextMenu]);
 
   const handleCut = useCallback((targetId?: string) => {
@@ -545,26 +618,27 @@ export const App: React.FC = () => {
     if (idsToCopy.length === 0) return;
     const copies = elements.filter((el) => idsToCopy.includes(el.id)).map((el) => JSON.parse(JSON.stringify(el)));
     setClipboardElements(copies);
-    try { localStorage.setItem('milanote_clipboard', JSON.stringify(copies)); } catch {}
+    rememberClipboard(copies);
 
     handleDelete(idsToCopy);
   }, [selectedIds, selectedElementId, elements, contextMenu, handleDelete]);
 
-  const handlePaste = useCallback((targetX?: number, targetY?: number) => {
-    if (!clipboardElements || clipboardElements.length === 0) return;
+  const handlePaste = useCallback(async (targetX?: number, targetY?: number) => {
+    const items = await adoptClipboard(clipboardElements);
+    if (items.length === 0) return;
     recordHistory(elements);
     
     let offsetX = 30;
     let offsetY = 30;
-    if (targetX !== undefined && targetY !== undefined && clipboardElements.length > 0) {
-      const minX = Math.min(...clipboardElements.map((el) => el.x));
-      const minY = Math.min(...clipboardElements.map((el) => el.y));
+    if (targetX !== undefined && targetY !== undefined) {
+      const minX = Math.min(...items.map((el) => el.x));
+      const minY = Math.min(...items.map((el) => el.y));
       offsetX = targetX - minX;
       offsetY = targetY - minY;
     }
 
     const takenNames = new Set<string>();
-    const newElements: Element[] = clipboardElements.map((item, idx) => {
+    const newElements: Element[] = items.map((item, idx) => {
       const newId = crypto.randomUUID();
       const copied = JSON.parse(JSON.stringify(item));
       const newEl: Element = {
@@ -596,7 +670,7 @@ export const App: React.FC = () => {
 
   const handleChangeBoardBackground = useCallback((color: string) => {
     document.documentElement.style.setProperty('--milanote-canvas-bg', color);
-    try { localStorage.setItem(`milanote_bg_${currentBoardId}`, color); } catch {}
+    try { spaceStorage.setItem(`milanote_bg_${currentBoardId}`, color); } catch {}
   }, [currentBoardId]);
 
   // GUARANTEED BACKSPACE & DELETE KEY DELETION + UNDO/REDO KEYBOARD SHORTCUTS
@@ -747,8 +821,9 @@ export const App: React.FC = () => {
         try {
           const newBoard = await ipcService.createBoard(boardElement.content?.title || 'New Board', currentBoardId);
           resolvedTargetId = newBoard.id;
-          boardElement.content = { ...boardElement.content, target_board_id: newBoard.id };
-          await ipcService.updateElementContent(boardElement.id, boardElement.content);
+          const base = boardElement.content;
+          boardElement.content = { ...base, target_board_id: newBoard.id };
+          await ipcService.updateElementContent(boardElement.id, boardElement.content, base);
         } catch (err) {
           console.error('Failed to create board for nested element:', err);
         }
@@ -781,19 +856,19 @@ export const App: React.FC = () => {
     try {
       await ipcService.updateElementBoardId(elementId, resolvedTargetId);
       if (isEnterHover && x !== undefined && y !== undefined && elToMove) {
-        await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: false });
+        await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: false }, elToMove.style || {});
         await ipcService.batchUpdateElementPositions([{ id: elementId, x, y, width: elToMove.width, height: elToMove.height, z_index: elToMove.z_index }]);
       } else if (isFromBreadcrumb && elToMove) {
         pendingUnsortedBoardsRef.current.add(resolvedTargetId);
-        await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: true });
+        await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: true }, elToMove.style || {});
       } else if (elToMove) {
         const targetElements = await ipcService.getElementsForBoard(resolvedTargetId);
         const hasConflict = targetElements.some((e: any) => !e.style?.is_unsorted && e.id !== elementId && Math.abs((e.x || 0) - 100) < 150 && Math.abs((e.y || 0) - 100) < 150);
         if (hasConflict) {
           pendingUnsortedBoardsRef.current.add(resolvedTargetId);
-          await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: true });
+          await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: true }, elToMove.style || {});
         } else {
-          await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: false });
+          await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: false }, elToMove.style || {});
           await ipcService.batchUpdateElementPositions([{ id: elementId, x: 100, y: 100, width: elToMove.width, height: elToMove.height, z_index: elToMove.z_index }]);
         }
       }
@@ -813,9 +888,9 @@ export const App: React.FC = () => {
       : el.content;
     setElements((prev) => prev.map((item) => item.id === id ? { ...item, style: updatedStyle, content: updatedContent } : item));
     try {
-      await ipcService.updateElementStyle(id, updatedStyle);
+      await ipcService.updateElementStyle(id, updatedStyle, el.style || {});
       if (el.element_type === 'comment' && el.content?.is_pinned) {
-        await ipcService.updateElementContent(id, updatedContent);
+        await ipcService.updateElementContent(id, updatedContent, el.content);
       }
     } catch(e) {
       console.error(e);
@@ -850,7 +925,7 @@ export const App: React.FC = () => {
     const updatedStyle = { ...(element.style || {}), is_unsorted: false };
     setElements(prev => prev.map(el => el.id === element.id ? { ...el, x, y, style: updatedStyle } : el));
     try {
-      await ipcService.updateElementStyle(element.id, updatedStyle);
+      await ipcService.updateElementStyle(element.id, updatedStyle, element.style || {});
       await ipcService.batchUpdateElementPositions([{ id: element.id, x, y, width: element.width, height: element.height, z_index: element.z_index }]);
     } catch (e) {
       console.error('Failed to move out of unsorted:', e);
@@ -906,7 +981,7 @@ export const App: React.FC = () => {
     // Typing into one element produces one undo step per burst, not one per keystroke.
     recordHistory(elements, `content:${id}`);
 
-    const currentEl = elements.find((el) => el.id === id);
+    const currentEl = elementsRef.current.find((el) => el.id === id);
     let finalContent = newContent;
     let styleToUpdate: Record<string, any> | null = null;
     let boardTitleUpdate: { boardId: string; title: string } | null = null;
@@ -944,18 +1019,10 @@ export const App: React.FC = () => {
       }
     }
 
-    setElements((prev) =>
-      prev.map((el) => {
-        if (el.id === id) {
-          return {
-            ...el,
-            content: finalContent,
-            style: styleToUpdate ? styleToUpdate : el.style,
-          };
-        }
-        return el;
-      })
-    );
+    const withChange = (list: Element[]) =>
+      list.map((el) => (el.id === id ? { ...el, content: finalContent, style: styleToUpdate || el.style } : el));
+    elementsRef.current = withChange(elementsRef.current);
+    setElements(withChange);
 
     try {
       if (boardTitleUpdate) {
@@ -963,9 +1030,9 @@ export const App: React.FC = () => {
           console.error('Failed to update board title in db:', e);
         });
       }
-      await ipcService.updateElementContent(id, finalContent);
+      await ipcService.updateElementContent(id, finalContent, currentEl?.content);
       if (styleToUpdate) {
-        await ipcService.updateElementStyle(id, styleToUpdate);
+        await ipcService.updateElementStyle(id, styleToUpdate, currentEl?.style || {});
       }
       queueDebouncedSync(false);
     } catch (e) {
@@ -975,9 +1042,11 @@ export const App: React.FC = () => {
 
   const handleStyleChange = async (id: string, newStyle: Record<string, any>) => {
     recordHistory(elements);
+    const base = elementsRef.current.find((el) => el.id === id)?.style || {};
+    elementsRef.current = elementsRef.current.map((el) => (el.id === id ? { ...el, style: newStyle } : el));
     setElements((prev) => prev.map((el) => (el.id === id ? { ...el, style: newStyle } : el)));
     try {
-      await ipcService.updateElementStyle(id, newStyle);
+      await ipcService.updateElementStyle(id, newStyle, base);
       queueDebouncedSync(true);
     } catch (e) {
       console.error('Failed to update style:', e);
@@ -1079,7 +1148,7 @@ export const App: React.FC = () => {
       target_board_id: subBoardId,
     };
     setElements((prev) => prev.map((x) => x.id === el.id ? { ...x, element_type: 'nested_board', width: 80, height: 100, content: updatedContent } : x));
-    await ipcService.updateElementContent(el.id, updatedContent);
+    await ipcService.updateElementContent(el.id, updatedContent, el.content || {});
   };
 
   const handleCreateBoardShortcut = async (boardId: string) => {
@@ -1197,7 +1266,7 @@ export const App: React.FC = () => {
         const { id, x, y, width, height, z_index } = next;
         await ipcService.batchUpdateElementPositions([{ id, x, y, width, height, z_index }]);
       }
-      await ipcService.updateElementContent(next.id, next.content);
+      await ipcService.updateElementContent(next.id, next.content, current.content);
       queueDebouncedSync(true);
     } catch (e) {
       console.error('Failed to save drawing:', e);
@@ -1861,6 +1930,10 @@ export const App: React.FC = () => {
               <div className={`home-circle-logo ${dragHoverBoardId === 'root-board' ? 'drag-hover-highlight' : ''}`} title="Home" data-board-id="root-board" onClick={() => handleBreadcrumbClick(0)}>
                 <span>M</span>
               </div>
+              <button className="gn-space-switch" title="All boards and account" onClick={() => leaveBoard()}>
+                <LayoutGrid size={14} />
+                <span>{currentSpace()?.name}</span>
+              </button>
 
               {/* Mobile back navigation button */}
               {boardHistory.length > 1 && (
@@ -2002,7 +2075,7 @@ export const App: React.FC = () => {
               </div>
 
               <div className="secondary-topbar-right">
-                <button className="secondary-topbar-btn share-btn">
+                <button className="secondary-topbar-btn share-btn" onClick={() => setIsShareOpen(true)}>
                   <span className="share-icon-circle"><Users size={12} /></span>
                   Share
                 </button>
@@ -2307,6 +2380,9 @@ export const App: React.FC = () => {
           onUpdateElementPositions={handleUpdateElementPositions}
           onContentChange={handleContentChange}
           onStyleChange={handleStyleChange}
+          versionCounts={versionCounts}
+          onOpenVersions={setVersionsOf}
+          pins={pins}
           onContextMenu={(e, element, canvasPos, tableSubTarget) => {
             if (getDeviceCategory() === 'phone') return;
             if (editingElementId) return;
@@ -2375,6 +2451,14 @@ export const App: React.FC = () => {
           );
         })()}
       </div>
+
+      {versionsOf && conflicts[versionsOf] && (
+        <VersionsDialog
+          conflicts={conflicts[versionsOf]}
+          onClose={() => setVersionsOf(null)}
+          onResolved={refreshCurrentBoardElements}
+        />
+      )}
 
       {/* Root-Level View Popover */}
       {showViewMenu && (
@@ -2499,16 +2583,7 @@ export const App: React.FC = () => {
           <button
             className="mobile-board-share-btn"
             title="Share board"
-            onClick={() => {
-              if (typeof navigator !== 'undefined' && 'share' in navigator) {
-                try {
-                  navigator.share({
-                    title: boardHistory[boardHistory.length - 1]?.title || 'Board',
-                    url: window.location.href,
-                  }).catch(() => {});
-                } catch (_) {}
-              }
-            }}
+            onClick={() => setIsShareOpen(true)}
           >
             <UserPlus size={18} strokeWidth={2} />
           </button>
@@ -2531,6 +2606,7 @@ export const App: React.FC = () => {
         onRedo={handleRedo}
         onOpenSearch={() => wiki.setPaletteOpen(true)}
         onOpenWiki={() => wiki.setSidebarOpen(true)}
+        onLeaveBoard={() => leaveBoard()}
         onOpenElement={(id) => {
           const el = elements.find((x) => x.id === id);
           if (el?.element_type === 'entry') wiki.openEntry(el.content?.entry_id ?? null);
@@ -2624,12 +2700,15 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Sync Settings & Pairing Modal (Phase 5) */}
+      {/* Sync settings and sharing */}
       <SyncSettingsModal
         isOpen={isSyncSettingsOpen}
         onClose={() => setIsSyncSettingsOpen(false)}
         onSyncApplied={refreshCurrentBoardElements}
+        onShare={() => setIsShareOpen(true)}
+        isShareOpen={isShareOpen}
       />
+      {isShareOpen && <ShareDialog onClose={() => setIsShareOpen(false)} />}
       <WikiSidebar
         onPlaceEntries={handlePlaceEntries}
         onDropEntry={(entryId, clientX, clientY) => {
