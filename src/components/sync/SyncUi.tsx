@@ -82,6 +82,9 @@ export const getSyncNotice = (status: SyncStatus | null): { tone: 'warn' | 'erro
   if (status?.last_error && /schema (mismatch|information)/i.test(status.last_error)) {
     return { tone: 'warn', text: 'This board is used with different versions of Game Note. Update the app on every device to go on syncing. Your changes are saved here.' };
   }
+  if (status?.last_error && /peer unreachable|error sending request/i.test(status.last_error)) {
+    return { tone: 'warn', text: 'The connection is slow or dropped out. Game Note keeps trying by itself and continues where it left off.' };
+  }
   return status?.last_error ? { tone: 'error', text: status.last_error } : null;
 };
 
