@@ -83,7 +83,11 @@ const MAILBOX_PUSH_GAP_MS: i64 = 2 * 1000;
 const MAILBOX_MAX_RETRY_SECS: u64 = 30;
 /// Minimum gap between acks (they only let the mailbox drop old batches).
 const MAILBOX_ACK_GAP_MS: i64 = 5 * 60 * 1000;
+/// Changes per uploaded batch.
 const MAILBOX_PAGE: u32 = 2000;
+/// Batches per download. What a page brought is kept when the next one fails, so smaller pages
+/// let a slow or unsteady connection get through a large board.
+const MAILBOX_PULL_BATCHES: u32 = 50;
 
 /// How often a device repeats where it is through the relay, while somebody else is there.
 const PRESENCE_RELAY_MS: i64 = 30 * 1000;
@@ -330,7 +334,7 @@ impl SyncCoordinator {
         let mut stats = MailboxSyncStats::default();
         let result: Result<()> = async {
             if pull {
-                stats = pull_from_mailbox(&self.db, client, MAILBOX_PAGE).await?;
+                stats = pull_from_mailbox(&self.db, client, MAILBOX_PULL_BATCHES).await?;
                 let mut sched = self.mailbox_schedule.write().await;
                 sched.last_pull_at = now_ms();
                 sched.pull_missed = false;

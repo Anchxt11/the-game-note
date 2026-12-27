@@ -98,6 +98,13 @@ struct PulledPage {
     has_more: bool,
 }
 
+/// Includes DNS and TLS, which take several round trips on a slow connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A download is given up when nothing arrives for this long, however long it takes in total.
+const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// An upload can be a batch of a megabyte or more.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Zero-knowledge client communicating with the Cloudflare Worker + SQLite Durable Object mailbox.
 /// Payloads are always encrypted end-to-end with XChaCha20-Poly1305 before uploading.
 pub struct MailboxClient {
@@ -106,14 +113,21 @@ pub struct MailboxClient {
     mailbox_token: String,
     sync_keys: Arc<SyncKeys>,
     client: reqwest::Client,
+    /// For downloads. A page can be large, so it may take as long as it needs while data arrives.
+    download_client: reqwest::Client,
 }
 
 impl MailboxClient {
     pub fn new(base_url: String, device_id: String, sync_keys: Arc<SyncKeys>) -> Self {
         let mailbox_token = sync_keys.mailbox_token_hex();
         let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_millis(3000))
+            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(Duration::from_millis(10000))
+            .build()
+            .unwrap_or_default();
+        let download_client = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(DOWNLOAD_STALL_TIMEOUT)
             .build()
             .unwrap_or_default();
 
@@ -123,6 +137,7 @@ impl MailboxClient {
             mailbox_token,
             sync_keys,
             client,
+            download_client,
         }
     }
 
@@ -229,6 +244,7 @@ impl MailboxClient {
             .client
             .post(&url)
             .bearer_auth(&self.mailbox_token)
+            .timeout(UPLOAD_TIMEOUT)
             .json(&req)
             .send()
             .await
@@ -265,7 +281,7 @@ impl MailboxClient {
     ) -> std::result::Result<PulledPage, TransportError> {
         let url = format!("{}/mailbox/changes", self.base_url);
         let resp = self
-            .client
+            .download_client
             .get(&url)
             .bearer_auth(&self.mailbox_token)
             .query(&[("after", after_seq.to_string()), ("limit", limit.to_string())])
@@ -279,9 +295,12 @@ impl MailboxClient {
             return Err(self.map_status_error(status, &body));
         }
 
-        let changes_resp: GetChangesResponse = resp
-            .json()
+        // A download that breaks off is a connection problem, not a damaged board.
+        let body = resp
+            .bytes()
             .await
+            .map_err(|e| TransportError::Unreachable(format!("The download broke off: {}", e)))?;
+        let changes_resp: GetChangesResponse = serde_json::from_slice(&body)
             .map_err(|e| TransportError::Corrupt(format!("Invalid pull response: {}", e)))?;
 
         let mut all_changes = Vec::new();
