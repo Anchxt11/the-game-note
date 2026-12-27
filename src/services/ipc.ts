@@ -102,6 +102,16 @@ export const ipcService = {
     await queueWrite(() => call('change_elements', { boardId: resolvedId, from, to }));
   },
 
+  /** Shows the others which card this person is on; null when they aren't working on anything. */
+  setWhereabouts: async (boardId: string | null, cardId: string | null): Promise<void> => {
+    await call('set_whereabouts', { boardId: boardId && await resolveBoardId(boardId), cardId });
+  },
+
+  /** The other people who are working on this board, or on a board inside it. */
+  getPeopleHere: async (boardId: string): Promise<PersonHere[]> => {
+    return await call<PersonHere[]>('get_people_here', { boardId: await resolveBoardId(boardId) });
+  },
+
   /** Texts on this board that people edited at the same time. */
   getCardConflicts: async (boardId: string): Promise<CardConflict[]> => {
     const resolvedId = await resolveBoardId(boardId);
@@ -266,6 +276,15 @@ export interface PeerSyncStatus {
   push_cursor: number;
 }
 
+/** Somebody else who has this board open. */
+export interface PersonHere {
+  name: string;
+  /** The card they are on, when they are on the same board. */
+  card: string | null;
+  /** The board nested directly in this one that they are somewhere inside of. */
+  inside_board: string | null;
+}
+
 export interface SyncStatus {
   state: 'idle' | 'syncing' | 'paused' | 'error';
   active_transport: 'lan' | 'mailbox' | 'local' | null;
@@ -275,6 +294,8 @@ export interface SyncStatus {
   peers: PeerSyncStatus[];
   /** Unix ms; set while cloud sync waits for Cloudflare's free daily limit to reset. */
   cloud_limit_reset_at: number | null;
+  /** The relay is an older version that can't show who is working on which card. */
+  relay_outdated: boolean;
 }
 
 export interface PeerHealth {

@@ -1,5 +1,7 @@
 import { PostChangesRequest, AckRequest, MailboxBatch, Env } from "./types";
 
+const MAX_PRESENCE_CHARS = 4096;
+
 export class MailboxDurableObject {
   private ctx: DurableObjectState;
   private env: Env;
@@ -49,6 +51,8 @@ export class MailboxDurableObject {
         response = await this.handlePostChanges(request);
       } else if (path === "/mailbox/changes" && request.method === "GET") {
         response = this.handleGetChanges(url);
+      } else if (path === "/mailbox/presence" && request.method === "POST") {
+        response = await this.handlePresence(request);
       } else if (path === "/mailbox/ack" && request.method === "POST") {
         response = await this.handleAck(request);
       } else if (path === "/mailbox/events" && request.method === "GET") {
@@ -127,7 +131,7 @@ export class MailboxDurableObject {
     );
 
     // Live broadcast to all connected devices in this group
-    this.broadcastSeq(newSeq);
+    this.broadcast({ seq: newSeq });
 
     return Response.json({ seq: newSeq });
   }
@@ -243,8 +247,22 @@ export class MailboxDurableObject {
     return new Response(readable, { headers });
   }
 
-  private broadcastSeq(seq: number) {
-    const msg = new TextEncoder().encode(`data: {"seq": ${seq}}\n\n`);
+  /** Passes on who is working on which card, encrypted like everything else. Nothing is stored. */
+  private async handlePresence(request: Request): Promise<Response> {
+    const body = await request.text();
+    if (body.length > MAX_PRESENCE_CHARS) {
+      return Response.json({ error: "Presence note is too large" }, { status: 413 });
+    }
+    const { envelope } = JSON.parse(body) as { envelope?: PostChangesRequest["envelope"] };
+    if (!envelope?.payload || !envelope.nonce || !envelope.sender_site_id) {
+      return Response.json({ error: "Invalid envelope format" }, { status: 422 });
+    }
+    this.broadcast({ presence: envelope });
+    return Response.json({ ok: true });
+  }
+
+  private broadcast(event: { seq: number } | { presence: PostChangesRequest["envelope"] }) {
+    const msg = new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`);
     for (const writer of this.sseClients) {
       writer.write(msg).catch(() => {
         this.sseClients.delete(writer);

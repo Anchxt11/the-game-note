@@ -639,6 +639,29 @@ impl Database {
         Ok(board)
     }
 
+    /// The board directly inside `outer` that `inner` is, or is somewhere inside of.
+    pub fn board_leading_to(&self, outer: &Uuid, inner: &Uuid) -> Option<Uuid> {
+        let conn = self.conn.lock().unwrap();
+        // Follows the cards, because that is where people see a board.
+        let mut parent_of = conn
+            .prepare(
+                "SELECT board_id FROM elements
+                 WHERE element_type = 'nested_board' AND archived_at IS NULL
+                   AND (id = ?1 OR id = ?2 OR json_extract(content, '$.target_board_id') = ?2)",
+            )
+            .ok()?;
+        let mut board = *inner;
+        // Bounded, because two people moving boards at once could leave a circle.
+        for _ in 0..64 {
+            let parent: Uuid = parent_of.query_row(params![board, board.to_string()], |row| row.get(0)).ok()?;
+            if parent == *outer {
+                return Some(board);
+            }
+            board = parent;
+        }
+        None
+    }
+
     pub fn list_boards(&self, parent_board_id: Option<&Uuid>) -> Result<Vec<Board>> {
         let conn = self.conn.lock().unwrap();
         let mut boards = Vec::new();

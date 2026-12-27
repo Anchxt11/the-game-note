@@ -6,6 +6,8 @@ mod linux_vblank;
 mod spaces;
 mod wiki_commands;
 
+use std::time::Duration;
+
 use milanote_core::spaces::SpaceStore;
 use milanote_core::sync::coordinator::MailboxCheck;
 use spaces::{emit_status, AppState};
@@ -53,6 +55,14 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if let Some(space) = window.try_state::<AppState>().and_then(|s| s.active()) {
+                    // The app ends right after this, so it waits, but not for a slow network.
+                    let _ = tauri::async_runtime::block_on(async {
+                        tokio::time::timeout(Duration::from_millis(700), space.coordinator.leave_presence()).await
+                    });
+                }
+            }
             if let tauri::WindowEvent::Focused(focused) = event {
                 if *focused {
                     let Some(space) = window.try_state::<AppState>().and_then(|s| s.active()) else { return };
@@ -116,6 +126,8 @@ pub fn run() {
             commands::test_mailbox,
             commands::trigger_sync,
             commands::get_sync_status,
+            commands::set_whereabouts,
+            commands::get_people_here,
             commands::set_app_visible,
             commands::export_sync_log,
             commands::update_board,

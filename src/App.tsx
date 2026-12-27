@@ -21,6 +21,7 @@ import { ShareDialog } from './components/ShareDialog';
 import { isPhoneScreen, isTouchPrimary, isTablet, isAndroid, isAndroidTablet, getDeviceCategory } from './utils/platform';
 import { ipcService, syncService, resolveBoardId, CANONICAL_ROOT_BOARD_ID, hasRecentLocalWrites, type CardConflict } from './services/ipc';
 import { differenceBetween, includeOthersChanges } from './utils/boardHistory';
+import { usePresence } from './utils/presence';
 import { VersionsDialog } from './components/VersionsDialog';
 import { currentSpace, leaveBoard, sessionApi, spaceStorage } from './services/session';
 import { imageCache } from './services/imageCache';
@@ -301,6 +302,8 @@ export const App: React.FC = () => {
     () => Object.fromEntries(Object.entries(conflicts).map(([id, list]) => [id, 1 + Math.max(...list.map((c) => c.others.length))])),
     [conflicts],
   );
+
+  const pins = usePresence(currentBoardId, editingElementId || selectedElementId || selectedIds[0] || null, elements);
 
   const loadElements = useCallback(async (boardId: string) => {
     try {
@@ -2379,6 +2382,7 @@ export const App: React.FC = () => {
           onStyleChange={handleStyleChange}
           versionCounts={versionCounts}
           onOpenVersions={setVersionsOf}
+          pins={pins}
           onContextMenu={(e, element, canvasPos, tableSubTarget) => {
             if (getDeviceCategory() === 'phone') return;
             if (editingElementId) return;

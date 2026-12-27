@@ -22,6 +22,7 @@ use crate::sync::protocol::{
     compress_payload, decompress_payload, validate_wire_batch, SyncEnvelope, WireChange,
     WireChangesetPayload, MAX_DECOMPRESSED_PAYLOAD_BYTES,
 };
+use crate::sync::presence::{Presence, Route};
 use crate::sync::{
     cursors, get_db_version, get_paged_changes, get_site_id, CrChange,
     CURRENT_SCHEMA_VERSION, PROTOCOL_VERSION,
@@ -39,6 +40,8 @@ pub struct ServerConfig {
     pub device_name: Option<String>,
     pub sync_keys: Option<Arc<SyncKeys>>,
     pub on_change_applied: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Who is working on what; needs `sync_keys`.
+    pub presence: Option<Arc<Presence>>,
 }
 
 impl std::fmt::Debug for ServerConfig {
@@ -62,6 +65,7 @@ impl Default for ServerConfig {
             device_name: Some("Laptop Hub".to_string()),
             sync_keys: None,
             on_change_applied: None,
+            presence: None,
         }
     }
 }
@@ -74,6 +78,8 @@ pub struct ServerState {
     pub sync_keys: Option<Arc<SyncKeys>>,
     pub event_tx: broadcast::Sender<i64>,
     pub on_change_applied: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Who is working on what; needs `sync_keys`.
+    pub presence: Option<Arc<Presence>>,
     /// Closed once the server stops, which ends the event streams.
     pub stopping: tokio::sync::watch::Receiver<()>,
 }
@@ -483,6 +489,25 @@ async fn handle_events(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
+/// Takes a peer's presence note and answers with this device's own.
+async fn handle_presence(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Json(envelope): Json<SyncEnvelope>,
+) -> ApiResult<Json<SyncEnvelope>> {
+    if !check_auth(&headers, state.auth_token.as_deref()) {
+        return Err((StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Unauthorized" }))));
+    }
+    let (Some(presence), Some(keys)) = (&state.presence, &state.sync_keys) else {
+        return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Not Found" }))));
+    };
+    presence.receive(keys, &envelope, Route::Wifi);
+    let own = presence
+        .seal(keys, false)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))))?;
+    Ok(Json(own))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct MissingFilesRequest {
     pub file_ids: Vec<String>,
@@ -627,6 +652,7 @@ pub fn create_sync_router(state: Arc<ServerState>) -> Router {
         .route("/api/sync/health", get(handle_health))
         .route("/api/sync/changes", get(handle_get_changes).post(handle_post_changes))
         .route("/api/sync/events", get(handle_events))
+        .route("/api/sync/presence", post(handle_presence))
         .route("/api/sync/files/missing", post(handle_missing_files))
         .route("/api/sync/files/{id}", get(handle_get_file).put(handle_put_file))
         .layer(CorsLayer::permissive())
@@ -689,6 +715,7 @@ pub async fn start_sync_server(
         sync_keys: config.sync_keys,
         event_tx: event_tx.clone(),
         on_change_applied: config.on_change_applied,
+        presence: config.presence,
         stopping,
     });
 
@@ -794,6 +821,7 @@ mod tests {
             device_name: Some("Test Server".to_string()),
             sync_keys: None,
             on_change_applied: None,
+            presence: None,
         };
 
         let handle = start_sync_server(config, db.clone(), Some(storage)).await.unwrap();

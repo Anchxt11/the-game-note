@@ -139,6 +139,8 @@ impl AppState {
         // The last edits still go out, without keeping the user waiting.
         let in_use = self.take_over(&space.id).await;
         let app = app.clone();
+        let leaving = space.coordinator.clone();
+        tauri::async_runtime::spawn(async move { leaving.leave_presence().await });
         tauri::async_runtime::spawn(async move {
             let _in_use = in_use;
             let state = app.state::<AppState>();
@@ -285,6 +287,13 @@ impl ActiveSpace {
 
         self.spawn(listen_to_peers(self.coordinator.clone(), app.clone()));
 
+        let app_presence = app.clone();
+        self.coordinator.presence().set_on_change(move || {
+            let _ = app_presence.emit("presence-changed", ());
+        });
+        let coordinator = self.coordinator.clone();
+        self.spawn(async move { coordinator.run_presence().await });
+
         // Live events from the Cloudflare Mailbox: changes are fetched when it announces them,
         // so an idle app doesn't have to keep asking.
         let (coordinator, app_mailbox) = (self.coordinator.clone(), app.clone());
@@ -354,6 +363,7 @@ impl ActiveSpace {
             auth_token: Some(self.sync_keys.auth_token_hex()),
             device_name: Some(config.device_name.clone()),
             sync_keys: Some(self.sync_keys.clone()),
+            presence: Some(self.coordinator.presence()),
             on_change_applied: Some(Arc::new(move || {
                 let _ = app_post.emit("sync-applied", ());
             })),

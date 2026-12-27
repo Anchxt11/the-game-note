@@ -577,6 +577,13 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
                       </span>
                     </div>
 
+                    {config.mailbox.enabled && status?.relay_outdated && (
+                      <div className="gn-sync-hint">
+                        This relay needs an update before it can show who is working on which card. Everything else works.
+                        Its owner can update it with <code>cd mailbox &amp;&amp; npx wrangler deploy</code>.
+                      </div>
+                    )}
+
                     {config.mailbox.enabled && config.mailbox.url && (
                       <div>
                         <button

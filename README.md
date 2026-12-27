@@ -69,6 +69,11 @@ Everything sent through a relay is encrypted with **XChaCha20-Poly1305** before 
 ### Editing Together
 Every comment, to-do and table cell is saved separately, so people can change different things on the same card at the same time. If two people change the *same* text, the newest edit is shown and the card gets a **2 versions** mark. Open it to read, copy or restore the other text. This also works for edits made offline. Undo only takes back your own changes.
 
+### See Who Is Working Where
+A small round pin with a person's initial sits on the card they have selected or are editing. If they are inside a nested board, the pin is on that board's card. Pins go away when people move on, close the board or do nothing for five minutes. They are encrypted, sent directly and never saved.
+
+Over the cloud this needs an up-to-date relay. If yours is older, deploy it once more with the steps below. Its address, your links and your boards stay the same.
+
 ### Updating from an Earlier Version
 Your existing boards stay where they are and keep syncing. If they were synced with other devices, the app asks once whose they are: choose **They're mine** if you started them, or **Someone else's** if you joined them. Everyone has to update: a board only syncs between devices that run the same version of its data format. Until then changes are kept on each device.
 

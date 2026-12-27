@@ -33,6 +33,7 @@ async fn test_lan_discovery_and_live_sync_between_instances() {
         auth_token: Some(shared_token.clone()),
         device_name: Some("Device A".to_string()),
         sync_keys: None,
+        presence: None,
         on_change_applied: None,
     };
     let srv_handle_a = start_sync_server(srv_cfg_a, db_a.clone(), None).await.unwrap();
@@ -47,6 +48,7 @@ async fn test_lan_discovery_and_live_sync_between_instances() {
         auth_token: Some(shared_token.clone()),
         device_name: Some("Device B".to_string()),
         sync_keys: None,
+        presence: None,
         on_change_applied: Some(Arc::new(move || {
             b_applied_clone.store(true, std::sync::atomic::Ordering::SeqCst);
         })),
@@ -195,3 +197,52 @@ async fn test_unpaired_discovered_peer_is_rejected_and_not_synced() {
     assert!(!coord.is_lan_enabled());
 }
 
+
+/// Only A can reach B, as when B's firewall blocks the way back: both still see each other.
+#[tokio::test(flavor = "multi_thread")]
+async fn presence_travels_over_wifi() {
+    use milanote_core::crypto::SyncKeys;
+    use milanote_core::sync::presence::Whereabouts;
+
+    let keys = Arc::new(SyncKeys::derive_from_secret(&[3; 32]));
+    let token = Some(keys.auth_token_hex());
+    let db_a = Arc::new(Database::open_in_memory().unwrap());
+    let db_b = Arc::new(Database::open_in_memory().unwrap());
+    let b = SyncCoordinator::new(db_b.clone(), vec![], Some(keys.clone()), token.clone());
+    let server = start_sync_server(
+        ServerConfig {
+            host: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            port: 0,
+            auth_token: token.clone(),
+            sync_keys: Some(keys.clone()),
+            presence: Some(b.presence()),
+            ..Default::default()
+        },
+        db_b.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let peer = milanote_core::sync::coordinator::PeerConfig {
+        site_id: hex::encode(db_b.get_site_id().unwrap()),
+        name: "B".to_string(),
+        endpoints: vec![milanote_core::sync::coordinator::EndpointConfig {
+            kind: milanote_core::transport::TransportKind::Lan,
+            url: format!("http://127.0.0.1:{}", server.port()),
+        }],
+    };
+    let a = Arc::new(SyncCoordinator::new(db_a, vec![peer], Some(keys), token));
+    let place = |name: &str, card: &str| Whereabouts { name: name.into(), board: Some("home".into()), card: Some(card.into()) };
+    a.presence().set_mine(place("Anchit", "belts"));
+    b.presence().set_mine(place("Sam", "power"));
+
+    a.trigger_sync(None).await.unwrap();
+    let running = a.clone();
+    tokio::spawn(async move { running.run_presence().await });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(a.presence().others()[0].1, place("Sam", "power"));
+    assert_eq!(b.presence().others()[0].1, place("Anchit", "belts"));
+
+    a.leave_presence().await;
+    assert!(b.presence().others().is_empty());
+}

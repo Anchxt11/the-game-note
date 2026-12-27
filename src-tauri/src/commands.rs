@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
 use milanote_core::card_edits::CardConflict;
 use milanote_core::sync::config::SyncConfig;
+use milanote_core::sync::presence::Whereabouts;
 use milanote_core::sync::coordinator::{MailboxCheck, PeerConfig, SyncStatus};
 use milanote_core::sync::engine::SyncStats;
 use milanote_core::transport::client::HttpClient;
@@ -315,6 +316,39 @@ pub async fn trigger_sync(
 }
 
 #[tauri::command]
+pub async fn set_whereabouts(sync_state: OpenSpace, board_id: Option<Uuid>, card_id: Option<String>) -> Result<(), String> {
+    sync_state.coordinator.presence().set_mine(Whereabouts {
+        name: sync_state.username.clone(),
+        board: board_id.map(|id| id.to_string()),
+        card: card_id,
+    });
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+pub struct PersonHere {
+    name: String,
+    /// The card they are on, when they are on the same board.
+    card: Option<String>,
+    /// The board nested directly in this one that they are somewhere inside of.
+    inside_board: Option<String>,
+}
+
+/// The other people who are working on this board, or on a board inside it.
+#[tauri::command]
+pub async fn get_people_here(sync_state: OpenSpace, board_id: Uuid) -> Result<Vec<PersonHere>, String> {
+    let people = sync_state.coordinator.presence().others().into_iter().filter_map(|(_, place)| {
+        let theirs = Uuid::parse_str(place.board.as_deref()?).ok()?;
+        if theirs == board_id {
+            return Some(PersonHere { name: place.name, card: Some(place.card?), inside_board: None });
+        }
+        let inside = sync_state.db.board_leading_to(&board_id, &theirs)?;
+        Some(PersonHere { name: place.name, card: None, inside_board: Some(inside.to_string()) })
+    });
+    Ok(people.collect())
+}
+
+#[tauri::command]
 pub async fn get_sync_status(sync_state: OpenSpace) -> Result<SyncStatus, String> {
     sync_state.coordinator.get_status().await.map_err(|e| e.to_string())
 }
@@ -342,6 +376,7 @@ pub async fn set_app_visible(state: State<'_, AppState>, visible: bool) -> Resul
             let _ = coordinator.trigger_sync(None).await;
             if changes.load(Ordering::SeqCst) == change {
                 coordinator.pause().await;
+                coordinator.leave_presence().await;
             }
         });
     }

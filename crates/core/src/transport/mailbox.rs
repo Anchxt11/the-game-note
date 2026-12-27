@@ -80,6 +80,14 @@ fn to_app_error(e: TransportError) -> AppError {
     }
 }
 
+/// What the mailbox announces to connected devices.
+#[derive(Debug, Clone)]
+pub enum MailboxEvent {
+    /// A new batch of changes, by its seq.
+    Batch(u64),
+    Presence(SyncEnvelope),
+}
+
 /// One page of a mailbox pull.
 struct PulledPage {
     changes: Vec<CrChange>,
@@ -365,12 +373,34 @@ impl MailboxClient {
         Ok(())
     }
 
-    /// Opens the live event stream (`/mailbox/events`) and yields each new batch seq as it is posted.
+    /// Has the relay pass a presence note to everybody who is connected. It isn't stored.
+    /// Returns false when the relay is an older version that can't do this.
+    pub async fn send_presence(&self, envelope: &SyncEnvelope) -> std::result::Result<bool, TransportError> {
+        let resp = self
+            .client
+            .post(format!("{}/mailbox/presence", self.base_url))
+            .bearer_auth(&self.mailbox_token)
+            .json(&serde_json::json!({ "envelope": envelope }))
+            .send()
+            .await
+            .map_err(|e| self.map_reqwest_error(e))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(self.map_status_error(status, &body));
+        }
+        Ok(true)
+    }
+
+    /// Opens the live event stream (`/mailbox/events`) and yields new batches and presence notes.
     /// The stream ends when the connection drops. It never reconnects by itself, so that the caller
     /// controls how often a new (billed) request is made.
     pub async fn connect_events(
         &self,
-    ) -> std::result::Result<BoxStream<'static, u64>, TransportError> {
+    ) -> std::result::Result<BoxStream<'static, MailboxEvent>, TransportError> {
         let url = format!("{}/mailbox/events", self.base_url);
         // No overall timeout: the response body stays open for as long as the app runs.
         let client = reqwest::Client::builder()
@@ -395,8 +425,8 @@ impl MailboxClient {
             loop {
                 while let Some(end) = buffer.windows(2).position(|w| w == b"\n\n") {
                     let block: Vec<u8> = buffer.drain(..end + 2).collect();
-                    if let Some(seq) = parse_event_seq(&block) {
-                        return Some((seq, (bytes, buffer)));
+                    if let Some(event) = parse_event(&block) {
+                        return Some((event, (bytes, buffer)));
                     }
                 }
                 // The mailbox pings every 15s, so 35s of silence means the connection is dead.
@@ -512,16 +542,17 @@ fn step_over_own_batch(db: &Database, seq: u64) -> Result<()> {
 }
 
 /// Reads `{"seq": N}` from an SSE event block. Comments (keepalive pings) give `None`.
-fn parse_event_seq(block: &[u8]) -> Option<u64> {
+fn parse_event(block: &[u8]) -> Option<MailboxEvent> {
     std::str::from_utf8(block)
         .ok()?
         .lines()
         .filter_map(|line| line.strip_prefix("data:"))
         .find_map(|data| {
-            serde_json::from_str::<serde_json::Value>(data.trim())
-                .ok()?
-                .get("seq")?
-                .as_u64()
+            let mut event = serde_json::from_str::<serde_json::Value>(data.trim()).ok()?;
+            if let Some(seq) = event.get("seq") {
+                return seq.as_u64().map(MailboxEvent::Batch);
+            }
+            serde_json::from_value(event.get_mut("presence")?.take()).ok().map(MailboxEvent::Presence)
         })
 }
 
@@ -710,8 +741,8 @@ mod tests {
 
     #[test]
     fn reads_seq_from_live_events_only() {
-        assert_eq!(parse_event_seq(b"data: {\"seq\": 42}\n\n"), Some(42));
-        assert_eq!(parse_event_seq(b": ping\n\n"), None);
+        assert!(matches!(parse_event(b"data: {\"seq\": 42}\n\n"), Some(MailboxEvent::Batch(42))));
+        assert!(parse_event(b": ping\n\n").is_none());
     }
 
     #[tokio::test]

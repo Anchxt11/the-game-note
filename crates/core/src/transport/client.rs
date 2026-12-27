@@ -77,6 +77,25 @@ impl HttpClient {
         &self.base_url
     }
 
+    /// Gives the peer this device's presence note and returns the peer's own.
+    pub async fn exchange_presence(&self, envelope: &SyncEnvelope) -> Result<SyncEnvelope, TransportError> {
+        let mut req = self
+            .client
+            .post(format!("{}/api/sync/presence", self.base_url))
+            .timeout(Duration::from_secs(3))
+            .json(envelope);
+        if let Some(token) = &self.auth_token {
+            req = req.bearer_auth(token);
+        }
+        let resp = req.send().await.map_err(|e| self.map_reqwest_error(e))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(self.map_status_error(status, &body));
+        }
+        resp.json().await.map_err(|e| TransportError::Corrupt(e.to_string()))
+    }
+
     fn map_reqwest_error(&self, e: reqwest::Error) -> TransportError {
         if e.is_connect() || e.is_timeout() {
             TransportError::Unreachable(e.to_string())

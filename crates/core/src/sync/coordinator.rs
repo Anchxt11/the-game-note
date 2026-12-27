@@ -10,9 +10,10 @@ use crate::db::Database;
 use crate::error::{AppError, Result};
 use crate::sync::cursors::{self, CursorDirection};
 use crate::sync::engine::{sync_with_peer, SyncStats};
+use crate::sync::presence::{Presence, Route};
 use crate::storage::{is_valid_file_id, FileStorage};
 use crate::transport::client::HttpClient;
-use crate::transport::mailbox::{pull_from_mailbox, push_to_mailbox, upload_full_copy, MailboxClient, MailboxSyncStats};
+use crate::transport::mailbox::{pull_from_mailbox, push_to_mailbox, upload_full_copy, MailboxClient, MailboxEvent, MailboxSyncStats};
 use crate::transport::{Transport, TransportKind};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -61,6 +62,9 @@ pub struct SyncStatus {
     /// Set (unix ms) while cloud sync waits for Cloudflare's free daily limit to reset.
     #[serde(default)]
     pub cloud_limit_reset_at: Option<i64>,
+    /// The relay is an older version that can't show who is working on what.
+    #[serde(default)]
+    pub relay_outdated: bool,
 }
 
 // Every mailbox request counts towards Cloudflare's free allowance (100,000 a day, shared by all
@@ -80,6 +84,13 @@ const MAILBOX_MAX_RETRY_SECS: u64 = 30;
 /// Minimum gap between acks (they only let the mailbox drop old batches).
 const MAILBOX_ACK_GAP_MS: i64 = 5 * 60 * 1000;
 const MAILBOX_PAGE: u32 = 2000;
+
+/// How often a device repeats where it is through the relay, while somebody else is there.
+const PRESENCE_RELAY_MS: i64 = 30 * 1000;
+/// Minimum gap between presence notes through the relay, so that clicking around costs little.
+const PRESENCE_RELAY_GAP_MS: i64 = 2 * 1000;
+/// The same repeat over Wi-Fi, which costs nothing.
+const PRESENCE_WIFI_MS: i64 = 10 * 1000;
 
 /// Why the mailbox is being contacted, which decides whether to look for remote changes.
 /// Local changes are uploaded in every case.
@@ -153,6 +164,9 @@ pub struct SyncCoordinator {
     mailbox_runtime: Arc<RwLock<PeerRuntimeState>>,
     storage: Arc<RwLock<Option<Arc<FileStorage>>>>,
     lan_enabled: Arc<AtomicBool>,
+    presence: Arc<Presence>,
+    /// The relay is an older version that can't pass on presence notes.
+    relay_outdated: Arc<AtomicBool>,
 }
 
 impl SyncCoordinator {
@@ -183,8 +197,11 @@ impl SyncCoordinator {
         mailbox_url: Option<String>,
         storage: Option<Arc<FileStorage>>,
     ) -> Self {
+        let device = db.get_site_id().map(hex::encode).unwrap_or_default();
         Self {
             db,
+            presence: Arc::new(Presence::new(device)),
+            relay_outdated: Arc::new(AtomicBool::new(false)),
             peers: Arc::new(RwLock::new(peers)),
             sync_keys: Arc::new(RwLock::new(sync_keys)),
             auth_token: Arc::new(RwLock::new(auth_token)),
@@ -233,6 +250,7 @@ impl SyncCoordinator {
         // Errors, waits and acks belong to the previous mailbox.
         *self.mailbox_schedule.write().await = MailboxSchedule::default();
         *self.mailbox_runtime.write().await = PeerRuntimeState::default();
+        self.relay_outdated.store(false, Ordering::SeqCst);
     }
 
     pub async fn get_mailbox_url(&self) -> Option<String> {
@@ -438,6 +456,8 @@ impl SyncCoordinator {
             match client.connect_events().await {
                 Ok(mut events) => {
                     self.mailbox_live.store(true, Ordering::SeqCst);
+                    // Whoever hears this answers with where they are.
+                    self.presence.greet_relay();
                     // Catch up on whatever was announced while the stream was down.
                     self.mailbox_schedule.write().await.pull_missed = true;
                     let _ = self.sync_mailbox_cycle(MailboxCheck::IfDue).await;
@@ -446,7 +466,12 @@ impl SyncCoordinator {
                     loop {
                         tokio::select! {
                             event = events.next() => match event {
-                                Some(seq) => {
+                                Some(MailboxEvent::Presence(note)) => {
+                                    if let Some(keys) = self.get_sync_keys().await {
+                                        self.presence.receive(&keys, &note, Route::Relay);
+                                    }
+                                }
+                                Some(MailboxEvent::Batch(seq)) => {
                                     let _ = self.sync_mailbox_event(seq).await;
                                     on_update();
                                 }
@@ -485,6 +510,102 @@ impl SyncCoordinator {
                 }
             }
         }
+    }
+
+    pub fn presence(&self) -> Arc<Presence> {
+        self.presence.clone()
+    }
+
+    /// Whether the relay has to be updated before it can show who is working on what.
+    pub fn is_relay_outdated(&self) -> bool {
+        self.relay_outdated.load(Ordering::SeqCst)
+    }
+
+    /// Tells the others which card this device is on, for as long as the board is open. The relay
+    /// is left alone while nobody else is there.
+    pub async fn run_presence(&self) {
+        let (mut relay_at, mut relay_version) = (0, 0);
+        let (mut wifi_at, mut wifi_version) = (0, 0);
+        loop {
+            tokio::select! {
+                // Clicking through a few cards becomes one note.
+                _ = self.presence.moved.notified() => tokio::time::sleep(Duration::from_millis(300)).await,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            self.presence.forget_silent();
+            if self.is_paused() {
+                continue;
+            }
+            let version = self.presence.version();
+            let now = now_ms();
+
+            let news = version != relay_version || elapsed(now, relay_at, PRESENCE_RELAY_MS);
+            if elapsed(now, relay_at, PRESENCE_RELAY_GAP_MS)
+                && self.mailbox_live.load(Ordering::SeqCst)
+                && (self.presence.must_greet() || (news && self.presence.anyone_on_relay()))
+            {
+                self.presence.greeted();
+                self.send_presence_to_relay(false).await;
+                (relay_at, relay_version) = (now, version);
+            }
+
+            if version != wifi_version || elapsed(now, wifi_at, PRESENCE_WIFI_MS) {
+                self.send_presence_over_wifi(false).await;
+                (wifi_at, wifi_version) = (now, version);
+            }
+        }
+    }
+
+    /// Takes this device's pin away on the others' screens. Without it that takes a minute or so.
+    pub async fn leave_presence(&self) {
+        let relay = async {
+            if self.presence.anyone_on_relay() {
+                self.send_presence_to_relay(true).await;
+            }
+        };
+        tokio::join!(relay, self.send_presence_over_wifi(true));
+    }
+
+    async fn send_presence_to_relay(&self, gone: bool) {
+        if now_ms() < self.mailbox_schedule.read().await.retry_at {
+            return;
+        }
+        let (Some(client), Some(keys)) = (self.mailbox_client().await, self.get_sync_keys().await) else { return };
+        let Ok(note) = self.presence.seal(&keys, gone) else { return };
+        match client.send_presence(&note).await {
+            Ok(understood) => self.relay_outdated.store(!understood, Ordering::SeqCst),
+            Err(crate::transport::TransportError::DailyLimitReached) => {
+                self.record_mailbox_error(&AppError::CloudLimitReached).await;
+            }
+            // The next repeat makes up for it.
+            Err(e) => log::debug!("Could not send presence: {}", e),
+        }
+    }
+
+    async fn send_presence_over_wifi(&self, gone: bool) {
+        if !self.is_lan_enabled() {
+            return;
+        }
+        let Some(keys) = self.get_sync_keys().await else { return };
+        let Ok(note) = self.presence.seal(&keys, gone) else { return };
+        let auth_token = self.auth_token.read().await.clone();
+        let runtime = self.peer_runtime.read().await.clone();
+        let sends = self.get_peers().await.into_iter().filter_map(|peer| {
+            // Only peers that sync right now: finding out who is reachable is the sync's job.
+            let state = runtime.get(&peer.site_id).filter(|r| r.last_error.is_none())?;
+            let url = state.last_working_endpoint.clone()?;
+            let kind = state.active_transport?;
+            let client = HttpClient::new(url, kind, auth_token.clone(), None, None, Some(keys.clone()));
+            let (note, keys) = (&note, &keys);
+            Some(async move {
+                match client.exchange_presence(note).await {
+                    Ok(theirs) if !gone => self.presence.receive(keys, &theirs, Route::Wifi),
+                    Ok(_) => {}
+                    Err(e) => log::debug!("Could not send presence to {}: {}", peer.name, e),
+                }
+            })
+        });
+        futures_util::future::join_all(sends).await;
     }
 
     /// Identifies the current mailbox and key, to notice when the user changes either.
@@ -1077,6 +1198,7 @@ impl SyncCoordinator {
             last_error: top_level_error,
             peers: peer_statuses,
             cloud_limit_reset_at,
+            relay_outdated: self.is_relay_outdated(),
         })
     }
 
