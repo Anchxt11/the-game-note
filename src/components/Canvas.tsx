@@ -23,6 +23,7 @@ import { isTouchPrimary, isAndroid, isPhoneScreen, isTablet, isAndroidTablet, ge
 import {
   CanvasViewApi, MAX_SCALE, Point, Rect, anyVisible, boundsOf, centerPanFor, fitScale, loadView, measureCards, minScaleFor, saveView,
 } from '../utils/canvasView';
+import { VersionsBadge } from './VersionsDialog';
 import { saveSelection, restoreSelection, SavedSelection } from '../utils/selectionUtils';
 import {
   FolderPlus,
@@ -1012,6 +1013,9 @@ export interface CanvasProps {
   onUpdateElementPositions: (updates: ElementPositionUpdate[]) => void;
   onContentChange: (id: string, newContent: Record<string, any>) => void;
   onStyleChange?: (id: string, newStyle: Record<string, any>) => void;
+  /** How many versions the texts of a card have, by card. Cards that aren't listed have one. */
+  versionCounts: Record<string, number>;
+  onOpenVersions: (id: string) => void;
   onContextMenu: (e: React.MouseEvent, element: Element | null, canvasPos?: { x: number; y: number }, tableSubTarget?: TableSubTarget) => void;
   onOpenBoard: (boardId: string, keepSelection?: boolean) => void;
   onMoveElementToBoard?: (elementId: string, targetBoardId: string, x?: number, y?: number, isFromBreadcrumb?: boolean, isEnterHover?: boolean) => void;
@@ -1258,6 +1262,8 @@ export const Canvas: React.FC<CanvasProps> = ({
   selectedIds = [],
   selectedTableCells = null,
   onSelectTableCells = () => {},
+  versionCounts,
+  onOpenVersions,
   editingElementId = null,
   renamingLinkId = null,
   onSetRenamingLink = () => {},
@@ -4889,6 +4895,9 @@ export const Canvas: React.FC<CanvasProps> = ({
     };
   }, []);
 
+  const renderVersionsBadge = (el: Element) =>
+    versionCounts[el.id] ? <VersionsBadge count={versionCounts[el.id]} onOpen={() => onOpenVersions(el.id)} /> : null;
+
   const renderCardContent = (el: Element, inColumn: boolean = false, customMouseDown?: (e: React.MouseEvent, el: Element) => void) => {
     const {
       handleElementMouseDown, handleQuickConnectStart, handleDetachOrMergeTask, isTouchHoldContextMenu,
@@ -5720,6 +5729,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               onContextMenu(e, el);
             }}
           >
+            {renderVersionsBadge(el)}
             {Boolean(el.style?.top_strip_color) && (
               <div className="note-top-strip-bar" style={{ backgroundColor: el.style?.top_strip_color }} />
             )}
@@ -5941,6 +5951,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               onContextMenu(e, el);
             }}
           >
+            {renderVersionsBadge(el)}
             <div className="board-icon-badge" style={{ background: boardBg, position: 'relative', overflow: 'hidden' }}>
               <BoardIconRenderer
                 iconName={badge.iconName}
@@ -6130,6 +6141,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         }}
         {...pointerHandlers}
         >
+          {renderVersionsBadge(el)}
           {Boolean(topStrip) && !isComment && (
             <div className="note-top-strip-bar" style={{ backgroundColor: topStrip }} />
           )}
@@ -6200,7 +6212,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       (el.element_type === 'table' && (isSelected || isEditing));
     const isHoverTarget = Boolean(hoveredBoardId) && (hoveredBoardId === el.id || hoveredBoardId === el.content?.target_board_id);
     const view = [
-      inColumn, isSelected, isEditing, isHoverTarget,
+      inColumn, isSelected, isEditing, isHoverTarget, versionCounts[el.id] || '',
       renamingLinkId === el.id,
       dragOverTaskListId === el.id,
       drawing?.element?.id === el.id,

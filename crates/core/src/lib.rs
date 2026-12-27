@@ -10,6 +10,7 @@ pub mod transport;
 pub mod crypto;
 pub mod pairing;
 pub mod backup;
+pub mod card_edits;
 pub mod search;
 pub mod spaces;
 pub mod wiki;

@@ -66,8 +66,11 @@ To use your own board on a second device, choose **It's on my other device** the
 
 Everything sent through a relay is encrypted with **XChaCha20-Poly1305** before it leaves your device. The relay only passes on ciphertext and cannot read your notes. Image files are only transferred over local Wi-Fi.
 
+### Editing Together
+Every comment, to-do and table cell is saved separately, so people can change different things on the same card at the same time. If two people change the *same* text, the newest edit is shown and the card gets a **2 versions** mark. Open it to read, copy or restore the other text. This also works for edits made offline. Undo only takes back your own changes.
+
 ### Updating from an Earlier Version
-Your existing boards stay where they are and keep syncing. If they were synced with other devices, the app asks once whose they are: choose **They're mine** if you started them, or **Someone else's** if you joined them. Everyone should update.
+Your existing boards stay where they are and keep syncing. If they were synced with other devices, the app asks once whose they are: choose **They're mine** if you started them, or **Someone else's** if you joined them. Everyone has to update: a board only syncs between devices that run the same version of its data format. Until then changes are kept on each device.
 
 ---
 

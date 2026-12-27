@@ -23,7 +23,8 @@ use crate::error::Result;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 // 2: wiki entries tables + archived_at on boards/elements.
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+// 3: card_edits.
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CrValue {
@@ -245,7 +246,7 @@ pub fn apply_changes_conn(conn: &Connection, changes: &[CrChange]) -> Result<()>
             c.seq,
         ])?;
     }
-    Ok(())
+    crate::card_edits::settle(conn)
 }
 
 /// Returns the current cr-sqlite db_version for this database instance.

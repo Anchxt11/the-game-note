@@ -19,7 +19,9 @@ import { SyncStatusIndicator } from './components/SyncStatusIndicator';
 import { SyncSettingsModal } from './components/SyncSettingsModal';
 import { ShareDialog } from './components/ShareDialog';
 import { isPhoneScreen, isTouchPrimary, isTablet, isAndroid, isAndroidTablet, getDeviceCategory } from './utils/platform';
-import { ipcService, syncService, resolveBoardId, CANONICAL_ROOT_BOARD_ID, hasRecentLocalWrites } from './services/ipc';
+import { ipcService, syncService, resolveBoardId, CANONICAL_ROOT_BOARD_ID, hasRecentLocalWrites, type CardConflict } from './services/ipc';
+import { differenceBetween, includeOthersChanges } from './utils/boardHistory';
+import { VersionsDialog } from './components/VersionsDialog';
 import { currentSpace, leaveBoard, sessionApi, spaceStorage } from './services/session';
 import { imageCache } from './services/imageCache';
 import { getBoardThemeForTitle } from './utils/boardIconUtils';
@@ -248,47 +250,57 @@ export const App: React.FC = () => {
     setRedoStack([]);
   }, []);
 
-  const handleUndo = useCallback(async () => {
-    if (undoStack.length === 0) return;
-    const previousState = undoStack[undoStack.length - 1];
-    const nextUndo = undoStack.slice(0, -1);
+  /** Takes this person's last step back (undo) or makes it again (redo). */
+  const stepThroughHistory = useCallback(async (steps: Element[][], setSteps: typeof setUndoStack, setOpposite: typeof setUndoStack) => {
+    // Steps that others' changes have made pointless are skipped.
+    let left = steps;
+    let difference: ReturnType<typeof differenceBetween> = null;
+    let target: Element[] = elements;
+    while (left.length > 0 && !difference) {
+      target = left[left.length - 1];
+      left = left.slice(0, -1);
+      difference = differenceBetween(elements, target);
+    }
     historyGroupRef.current = null;
+    setSteps(left);
+    if (!difference) return;
 
-    setUndoStack(nextUndo);
-    setRedoStack((prev) => [elements, ...prev]);
-    setElements(previousState);
+    setOpposite((prev) => [...prev, elements]);
+    setElements(target);
     setSelectedElementId(null);
     setSelectedIds([]);
     setEditingElementId(null);
     setContextMenu(null);
 
     try {
-      await ipcService.syncBoardState(currentBoardId, previousState);
+      await ipcService.changeElements(currentBoardId, difference.from, difference.to);
     } catch (e) {
-      console.error('Failed to sync undo state:', e);
+      console.error('Failed to save undo or redo:', e);
     }
-  }, [undoStack, elements, currentBoardId]);
+  }, [elements, currentBoardId]);
 
-  const handleRedo = useCallback(async () => {
-    if (redoStack.length === 0) return;
-    const nextState = redoStack[0];
-    const nextRedo = redoStack.slice(1);
-    historyGroupRef.current = null;
+  const handleUndo = useCallback(() => stepThroughHistory(undoStack, setUndoStack, setRedoStack), [stepThroughHistory, undoStack]);
+  const handleRedo = useCallback(() => stepThroughHistory(redoStack, setRedoStack, setUndoStack), [stepThroughHistory, redoStack]);
 
-    setRedoStack(nextRedo);
-    setUndoStack((prev) => [...prev, elements]);
-    setElements(nextState);
-    setSelectedElementId(null);
-    setSelectedIds([]);
-    setEditingElementId(null);
-    setContextMenu(null);
-
+  /** Texts on this board with more than one version, by card. */
+  const [conflicts, setConflicts] = useState<Record<string, CardConflict[]>>({});
+  const [versionsOf, setVersionsOf] = useState<string | null>(null);
+  const loadConflicts = useCallback(async (boardId: string) => {
     try {
-      await ipcService.syncBoardState(currentBoardId, nextState);
+      const found = await ipcService.getCardConflicts(boardId);
+      if (currentBoardIdRef.current !== boardId) return;
+      const byCard: Record<string, CardConflict[]> = {};
+      found.forEach((c) => { (byCard[c.element_id] ||= []).push(c); });
+      setConflicts((prev) => (JSON.stringify(prev) === JSON.stringify(byCard) ? prev : byCard));
+      setVersionsOf((id) => (id && byCard[id] ? id : null));
     } catch (e) {
-      console.error('Failed to sync redo state:', e);
+      console.error('Failed to look for versions:', e);
     }
-  }, [redoStack, elements, currentBoardId]);
+  }, []);
+  const versionCounts = useMemo(
+    () => Object.fromEntries(Object.entries(conflicts).map(([id, list]) => [id, 1 + Math.max(...list.map((c) => c.others.length))])),
+    [conflicts],
+  );
 
   const loadElements = useCallback(async (boardId: string) => {
     try {
@@ -302,10 +314,11 @@ export const App: React.FC = () => {
       setLoadedBoardId(boardId);
       setUndoStack([]);
       setRedoStack([]);
+      loadConflicts(boardId);
     } catch (e) {
       console.error('Failed to load elements:', e);
     }
-  }, []);
+  }, [loadConflicts]);
 
   // Kept the same while the elements are, so the canvas doesn't re-measure every card on each click.
   const canvasElements = useMemo(() => elements.filter((el) => !el.style?.is_unsorted), [elements]);
@@ -327,6 +340,12 @@ export const App: React.FC = () => {
 
   const editingElementIdRef = useRef(editingElementId);
   editingElementIdRef.current = editingElementId;
+
+  /** What is on screen, including edits React hasn't rendered yet. */
+  const elementsRef = useRef(elements);
+  elementsRef.current = elements;
+  /** A card changed elsewhere while somebody typed in it here; it is updated when they stop. */
+  const heldBackRef = useRef(false);
 
   // Phase 5: Reactive UI refresh when background sync merges changes (Task 5.9)
   const refreshRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -353,26 +372,33 @@ export const App: React.FC = () => {
         return;
       }
       setLoadedBoardId(activeBoardId);
-      setElements((prev) => {
-        const editingId = editingElementIdRef.current;
-        const prevById = new Map(prev.map((p) => [p.id, p]));
-        let changed = validElements.length !== prev.length;
-        const next = validElements.map((d, i) => {
-          const old = prevById.get(d.id);
-          if (old && d.id === editingId) {
-            if (prev[i] !== old) changed = true;
-            return old;
-          }
-          // Reuse the existing object when nothing changed so React can skip work.
-          if (old && JSON.stringify(old) === JSON.stringify(d)) {
-            if (prev[i] !== old) changed = true;
-            return old;
-          }
-          changed = true;
-          return d;
-        });
-        return changed ? next : prev;
+      const editingId = editingElementIdRef.current;
+      const focusedId = document.activeElement?.closest('input, textarea, [contenteditable="true"]')
+        ?.closest('[id^="milanote-el-"]')?.id.slice('milanote-el-'.length);
+      const prev = elementsRef.current;
+      const prevById = new Map(prev.map((p) => [p.id, p]));
+      let changed = validElements.length !== prev.length;
+      heldBackRef.current = false;
+      const next = validElements.map((d, i) => {
+        const old = prevById.get(d.id);
+        // Reuse the existing object when nothing changed so React can skip work.
+        const isSame = Boolean(old) && JSON.stringify(old) === JSON.stringify(d);
+        const isHeld = Boolean(old) && !isSame && (d.id === editingId || d.id === focusedId);
+        if (isHeld) heldBackRef.current = true;
+        if (old && (isSame || isHeld)) {
+          if (prev[i] !== old) changed = true;
+          return old;
+        }
+        changed = true;
+        return d;
       });
+      if (changed) {
+        // What arrived isn't this person's to undo.
+        setUndoStack((steps) => includeOthersChanges(steps, prev, next));
+        setRedoStack((steps) => includeOthersChanges(steps, prev, next));
+        setElements(next);
+      }
+      loadConflicts(activeBoardId);
       // Also update board title if it was modified remotely
       try {
         const allBoards = await ipcService.listBoards(null);
@@ -393,6 +419,15 @@ export const App: React.FC = () => {
     }
   }, []);
   refreshCurrentBoardElementsRef.current = refreshCurrentBoardElements;
+
+  useEffect(() => {
+    const showHeldBack = () => {
+      if (heldBackRef.current) setTimeout(() => refreshCurrentBoardElementsRef.current(), 50);
+    };
+    showHeldBack();
+    document.addEventListener('focusout', showHeldBack);
+    return () => document.removeEventListener('focusout', showHeldBack);
+  }, [editingElementId]);
 
   // Initial check to normalize root board title to 'Home' across all platforms
   useEffect(() => {
@@ -783,8 +818,9 @@ export const App: React.FC = () => {
         try {
           const newBoard = await ipcService.createBoard(boardElement.content?.title || 'New Board', currentBoardId);
           resolvedTargetId = newBoard.id;
-          boardElement.content = { ...boardElement.content, target_board_id: newBoard.id };
-          await ipcService.updateElementContent(boardElement.id, boardElement.content);
+          const base = boardElement.content;
+          boardElement.content = { ...base, target_board_id: newBoard.id };
+          await ipcService.updateElementContent(boardElement.id, boardElement.content, base);
         } catch (err) {
           console.error('Failed to create board for nested element:', err);
         }
@@ -817,19 +853,19 @@ export const App: React.FC = () => {
     try {
       await ipcService.updateElementBoardId(elementId, resolvedTargetId);
       if (isEnterHover && x !== undefined && y !== undefined && elToMove) {
-        await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: false });
+        await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: false }, elToMove.style || {});
         await ipcService.batchUpdateElementPositions([{ id: elementId, x, y, width: elToMove.width, height: elToMove.height, z_index: elToMove.z_index }]);
       } else if (isFromBreadcrumb && elToMove) {
         pendingUnsortedBoardsRef.current.add(resolvedTargetId);
-        await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: true });
+        await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: true }, elToMove.style || {});
       } else if (elToMove) {
         const targetElements = await ipcService.getElementsForBoard(resolvedTargetId);
         const hasConflict = targetElements.some((e: any) => !e.style?.is_unsorted && e.id !== elementId && Math.abs((e.x || 0) - 100) < 150 && Math.abs((e.y || 0) - 100) < 150);
         if (hasConflict) {
           pendingUnsortedBoardsRef.current.add(resolvedTargetId);
-          await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: true });
+          await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: true }, elToMove.style || {});
         } else {
-          await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: false });
+          await ipcService.updateElementStyle(elementId, { ...(elToMove.style || {}), is_unsorted: false }, elToMove.style || {});
           await ipcService.batchUpdateElementPositions([{ id: elementId, x: 100, y: 100, width: elToMove.width, height: elToMove.height, z_index: elToMove.z_index }]);
         }
       }
@@ -849,9 +885,9 @@ export const App: React.FC = () => {
       : el.content;
     setElements((prev) => prev.map((item) => item.id === id ? { ...item, style: updatedStyle, content: updatedContent } : item));
     try {
-      await ipcService.updateElementStyle(id, updatedStyle);
+      await ipcService.updateElementStyle(id, updatedStyle, el.style || {});
       if (el.element_type === 'comment' && el.content?.is_pinned) {
-        await ipcService.updateElementContent(id, updatedContent);
+        await ipcService.updateElementContent(id, updatedContent, el.content);
       }
     } catch(e) {
       console.error(e);
@@ -886,7 +922,7 @@ export const App: React.FC = () => {
     const updatedStyle = { ...(element.style || {}), is_unsorted: false };
     setElements(prev => prev.map(el => el.id === element.id ? { ...el, x, y, style: updatedStyle } : el));
     try {
-      await ipcService.updateElementStyle(element.id, updatedStyle);
+      await ipcService.updateElementStyle(element.id, updatedStyle, element.style || {});
       await ipcService.batchUpdateElementPositions([{ id: element.id, x, y, width: element.width, height: element.height, z_index: element.z_index }]);
     } catch (e) {
       console.error('Failed to move out of unsorted:', e);
@@ -942,7 +978,7 @@ export const App: React.FC = () => {
     // Typing into one element produces one undo step per burst, not one per keystroke.
     recordHistory(elements, `content:${id}`);
 
-    const currentEl = elements.find((el) => el.id === id);
+    const currentEl = elementsRef.current.find((el) => el.id === id);
     let finalContent = newContent;
     let styleToUpdate: Record<string, any> | null = null;
     let boardTitleUpdate: { boardId: string; title: string } | null = null;
@@ -980,18 +1016,10 @@ export const App: React.FC = () => {
       }
     }
 
-    setElements((prev) =>
-      prev.map((el) => {
-        if (el.id === id) {
-          return {
-            ...el,
-            content: finalContent,
-            style: styleToUpdate ? styleToUpdate : el.style,
-          };
-        }
-        return el;
-      })
-    );
+    const withChange = (list: Element[]) =>
+      list.map((el) => (el.id === id ? { ...el, content: finalContent, style: styleToUpdate || el.style } : el));
+    elementsRef.current = withChange(elementsRef.current);
+    setElements(withChange);
 
     try {
       if (boardTitleUpdate) {
@@ -999,9 +1027,9 @@ export const App: React.FC = () => {
           console.error('Failed to update board title in db:', e);
         });
       }
-      await ipcService.updateElementContent(id, finalContent);
+      await ipcService.updateElementContent(id, finalContent, currentEl?.content);
       if (styleToUpdate) {
-        await ipcService.updateElementStyle(id, styleToUpdate);
+        await ipcService.updateElementStyle(id, styleToUpdate, currentEl?.style || {});
       }
       queueDebouncedSync(false);
     } catch (e) {
@@ -1011,9 +1039,11 @@ export const App: React.FC = () => {
 
   const handleStyleChange = async (id: string, newStyle: Record<string, any>) => {
     recordHistory(elements);
+    const base = elementsRef.current.find((el) => el.id === id)?.style || {};
+    elementsRef.current = elementsRef.current.map((el) => (el.id === id ? { ...el, style: newStyle } : el));
     setElements((prev) => prev.map((el) => (el.id === id ? { ...el, style: newStyle } : el)));
     try {
-      await ipcService.updateElementStyle(id, newStyle);
+      await ipcService.updateElementStyle(id, newStyle, base);
       queueDebouncedSync(true);
     } catch (e) {
       console.error('Failed to update style:', e);
@@ -1115,7 +1145,7 @@ export const App: React.FC = () => {
       target_board_id: subBoardId,
     };
     setElements((prev) => prev.map((x) => x.id === el.id ? { ...x, element_type: 'nested_board', width: 80, height: 100, content: updatedContent } : x));
-    await ipcService.updateElementContent(el.id, updatedContent);
+    await ipcService.updateElementContent(el.id, updatedContent, el.content || {});
   };
 
   const handleCreateBoardShortcut = async (boardId: string) => {
@@ -1233,7 +1263,7 @@ export const App: React.FC = () => {
         const { id, x, y, width, height, z_index } = next;
         await ipcService.batchUpdateElementPositions([{ id, x, y, width, height, z_index }]);
       }
-      await ipcService.updateElementContent(next.id, next.content);
+      await ipcService.updateElementContent(next.id, next.content, current.content);
       queueDebouncedSync(true);
     } catch (e) {
       console.error('Failed to save drawing:', e);
@@ -2347,6 +2377,8 @@ export const App: React.FC = () => {
           onUpdateElementPositions={handleUpdateElementPositions}
           onContentChange={handleContentChange}
           onStyleChange={handleStyleChange}
+          versionCounts={versionCounts}
+          onOpenVersions={setVersionsOf}
           onContextMenu={(e, element, canvasPos, tableSubTarget) => {
             if (getDeviceCategory() === 'phone') return;
             if (editingElementId) return;
@@ -2415,6 +2447,14 @@ export const App: React.FC = () => {
           );
         })()}
       </div>
+
+      {versionsOf && conflicts[versionsOf] && (
+        <VersionsDialog
+          conflicts={conflicts[versionsOf]}
+          onClose={() => setVersionsOf(null)}
+          onResolved={refreshCurrentBoardElements}
+        />
+      )}
 
       {/* Root-Level View Popover */}
       {showViewMenu && (

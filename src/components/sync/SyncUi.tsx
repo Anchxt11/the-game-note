@@ -79,6 +79,9 @@ export const getSyncNotice = (status: SyncStatus | null): { tone: 'warn' | 'erro
       text: `Cloudflare's free daily limit is used up. Cloud sync resumes at ${time}. Your changes are saved on this device, and Wi-Fi sync still works.`,
     };
   }
+  if (status?.last_error && /schema (mismatch|information)/i.test(status.last_error)) {
+    return { tone: 'warn', text: 'This board is used with different versions of Game Note. Update the app on every device to go on syncing. Your changes are saved here.' };
+  }
   return status?.last_error ? { tone: 'error', text: status.last_error } : null;
 };
 

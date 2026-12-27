@@ -41,6 +41,8 @@ fn err(e: impl std::fmt::Display) -> String {
 /// A space with its database open and its sync running.
 pub struct ActiveSpace {
     pub id: String,
+    /// Who is logged in while it is open.
+    pub username: String,
     pub db: Arc<Database>,
     pub storage: Arc<FileStorage>,
     pub coordinator: Arc<SyncCoordinator>,
@@ -111,7 +113,8 @@ impl AppState {
         let _in_use = self.take_over(id).await;
         let data_dir = self.store.dir(&space);
         let opening = space.clone();
-        let active = tauri::async_runtime::spawn_blocking(move || ActiveSpace::load(&opening, data_dir))
+        let username = self.store.overview().account.map(|a| a.username).unwrap_or_default();
+        let active = tauri::async_runtime::spawn_blocking(move || ActiveSpace::load(&opening, data_dir, username))
             .await
             .map_err(err)??;
         let active = Arc::new(active);
@@ -211,7 +214,7 @@ fn mailbox_url(config: &SyncConfig) -> Option<String> {
 }
 
 impl ActiveSpace {
-    fn load(space: &Space, data_dir: PathBuf) -> Result<Self, String> {
+    fn load(space: &Space, data_dir: PathBuf, username: String) -> Result<Self, String> {
         std::fs::create_dir_all(&data_dir).map_err(err)?;
         let db = Database::open_path(data_dir.join(DB_FILE)).map_err(|e| format!("The board's database could not be opened: {}", e))?;
 
@@ -255,6 +258,7 @@ impl ActiveSpace {
         ));
         Ok(Self {
             id: space.id.clone(),
+            username,
             db,
             storage,
             coordinator,

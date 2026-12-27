@@ -1,4 +1,5 @@
 use std::sync::atomic::Ordering;
+use milanote_core::card_edits::CardConflict;
 use milanote_core::sync::config::SyncConfig;
 use milanote_core::sync::coordinator::{MailboxCheck, PeerConfig, SyncStatus};
 use milanote_core::sync::engine::SyncStats;
@@ -82,16 +83,26 @@ pub async fn create_element(state: Db, sync_state: OpenSpace, element: Element) 
 }
 
 #[tauri::command]
-pub async fn update_element_content(state: Db, sync_state: OpenSpace, id: Uuid, content: serde_json::Value) -> Result<(), String> {
-    let elem = state.get_element(&id).map_err(|e| e.to_string())?;
-    state.update_element_content(&id, &content, elem.style.as_ref()).map_err(|e| e.to_string())?;
+pub async fn update_element_content(
+    sync_state: OpenSpace,
+    id: Uuid,
+    content: serde_json::Value,
+    base: Option<serde_json::Value>,
+) -> Result<(), String> {
+    sync_state.db.edit_element(&id, Some((base.as_ref(), &content)), None, &sync_state.username).map_err(|e| e.to_string())?;
     sync_state.notify_db_changed();
     Ok(())
 }
 
 #[tauri::command]
-pub async fn update_element_style(state: Db, sync_state: OpenSpace, id: Uuid, style: Option<serde_json::Value>) -> Result<(), String> {
-    state.update_element_style(&id, style.as_ref()).map_err(|e| e.to_string())?;
+pub async fn update_element_style(
+    sync_state: OpenSpace,
+    id: Uuid,
+    style: Option<serde_json::Value>,
+    base: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let style = style.unwrap_or_default();
+    sync_state.db.edit_element(&id, None, Some((base.as_ref(), &style)), &sync_state.username).map_err(|e| e.to_string())?;
     sync_state.notify_db_changed();
     Ok(())
 }
@@ -111,35 +122,34 @@ pub async fn delete_element(state: Db, sync_state: OpenSpace, id: Uuid) -> Resul
     Ok(())
 }
 
+/// Undo and redo: `from` and `to` hold only the cards that differ.
 #[tauri::command]
-pub async fn sync_board_state(state: Db, sync_state: OpenSpace, board_id: Uuid, elements: Vec<Element>) -> Result<(), String> {
-    let existing_elements = state.get_board_elements(&board_id).map_err(|e| e.to_string())?;
-    let new_ids: std::collections::HashSet<Uuid> = elements.iter().map(|e| e.id).collect();
-    
-    // Delete missing elements
-    for old_el in &existing_elements {
-        if !new_ids.contains(&old_el.id) {
-            let _ = state.archive_element(&old_el.id);
-        }
-    }
-    
-    // Update or create
-    for el in elements {
-        if existing_elements.iter().any(|old| old.id == el.id) {
-            let _ = state.update_element_position(&ElementPositionUpdate {
-                id: el.id,
-                x: el.x,
-                y: el.y,
-                width: el.width,
-                height: el.height,
-                z_index: el.z_index,
-            });
-            let _ = state.update_element_content(&el.id, &el.content, el.style.as_ref());
-            let _ = state.update_element_style(&el.id, el.style.as_ref());
-        } else {
-            let _ = state.create_element(&el);
-        }
-    }
+pub async fn change_elements(
+    sync_state: OpenSpace,
+    board_id: Uuid,
+    from: Vec<Element>,
+    to: Vec<Element>,
+) -> Result<(), String> {
+    sync_state.db.change_elements(&board_id, &from, &to, &sync_state.username).map_err(|e| e.to_string())?;
+    sync_state.notify_db_changed();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_card_conflicts(state: Db, board_id: Uuid) -> Result<Vec<CardConflict>, String> {
+    state.card_conflicts(&board_id).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Deserialize)]
+pub struct VersionRef {
+    site: String,
+    at: i64,
+}
+
+#[tauri::command]
+pub async fn resolve_card_conflict(sync_state: OpenSpace, id: Uuid, part: String, restore: Option<VersionRef>) -> Result<(), String> {
+    let restore = restore.as_ref().map(|r| (r.site.as_str(), r.at));
+    sync_state.db.resolve_card_conflict(&id, &part, restore).map_err(|e| e.to_string())?;
     sync_state.notify_db_changed();
     Ok(())
 }

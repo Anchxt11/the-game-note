@@ -62,6 +62,21 @@ const queueWrite = <T>(task: () => Promise<T>): Promise<T> => {
 export const hasRecentLocalWrites = (graceMs = 400): boolean =>
   pendingWrites > 0 || Date.now() - lastWriteSettledAt < graceMs;
 
+export interface CardVersion {
+  site: string;
+  at: number;
+  by: string;
+  value: unknown;
+}
+
+/** One text of a card that has several versions. */
+export interface CardConflict {
+  element_id: string;
+  part: string;
+  current: CardVersion;
+  others: CardVersion[];
+}
+
 export const ipcService = {
   listBoards: async (parentId?: string | null): Promise<Board[]> => {
     return await call<Board[]>('list_boards', { parentId: parentId || null });
@@ -81,9 +96,21 @@ export const ipcService = {
     return await call<Element[]>('get_elements_by_types', { types: [...types] });
   },
 
-  syncBoardState: async (boardId: string, elements: Element[]): Promise<void> => {
+  /** Undo and redo. `from` and `to` hold only the cards that differ. */
+  changeElements: async (boardId: string, from: Element[], to: Element[]): Promise<void> => {
     const resolvedId = await resolveBoardId(boardId);
-    await queueWrite(() => call('sync_board_state', { boardId: resolvedId, elements }));
+    await queueWrite(() => call('change_elements', { boardId: resolvedId, from, to }));
+  },
+
+  /** Texts on this board that people edited at the same time. */
+  getCardConflicts: async (boardId: string): Promise<CardConflict[]> => {
+    const resolvedId = await resolveBoardId(boardId);
+    return await call<CardConflict[]>('get_card_conflicts', { boardId: resolvedId });
+  },
+
+  /** Puts `restore` on the card, or without it keeps what is there and drops the other versions. */
+  resolveCardConflict: async (id: string, part: string, restore: CardVersion | null): Promise<void> => {
+    await queueWrite(() => call('resolve_card_conflict', { id, part, restore: restore && { site: restore.site, at: restore.at } }));
   },
 
   // Creates a new element. If elementData already has an id (e.g. paste), it is preserved.
@@ -105,12 +132,16 @@ export const ipcService = {
     await queueWrite(() => call('update_element_positions', { updates }));
   },
 
-  updateElementContent: async (id: string, content: Record<string, any>): Promise<void> => {
-    await queueWrite(() => call('update_element_content', { id, content }));
+  /**
+   * `base` is what was on screen before the edit. Only what differs from it is saved, and it tells
+   * whether somebody else's change was already visible.
+   */
+  updateElementContent: async (id: string, content: Record<string, any>, base?: Record<string, any>): Promise<void> => {
+    await queueWrite(() => call('update_element_content', { id, content, base }));
   },
 
-  updateElementStyle: async (id: string, style: Record<string, any>): Promise<void> => {
-    await queueWrite(() => call('update_element_style', { id, style }));
+  updateElementStyle: async (id: string, style: Record<string, any>, base?: Record<string, any> | null): Promise<void> => {
+    await queueWrite(() => call('update_element_style', { id, style, base: base === null ? {} : base }));
   },
 
   updateElementBoardId: async (id: string, board_id: string): Promise<void> => {
