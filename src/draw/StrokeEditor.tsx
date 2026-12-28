@@ -39,7 +39,16 @@ type Action =
   | { kind: 'pan'; lastX: number; lastY: number };
 
 const COLORS = ['#f5f5f5', '#9a9ba3', '#1b1b1e', '#ff5c5c', '#ff9f43', '#ffd93d', '#4cd07d', '#2ec4b6', '#4c9aff', '#8b7cf7', '#e66bb0', '#b98a5e'];
-const WIDTHS = [2, 4, 7, 12, 22];
+const MIN_WIDTH = 0.1;
+const MAX_WIDTH = 100;
+const SLIDER_STEPS = 300;
+/** The slider is logarithmic, so hairlines get as much of its travel as thick strokes. */
+const widthAt = (pos: number) => {
+  const w = MIN_WIDTH * (MAX_WIDTH / MIN_WIDTH) ** (pos / SLIDER_STEPS);
+  return w < 10 ? Math.round(w * 10) / 10 : Math.round(w);
+};
+const sliderAt = (width: number) =>
+  Math.round((SLIDER_STEPS * Math.log(Math.max(MIN_WIDTH, width) / MIN_WIDTH)) / Math.log(MAX_WIDTH / MIN_WIDTH));
 const PEN_KEY = 'gn_pen';
 /** Pointer travel, in screen pixels, before a press counts as a drag. */
 const DRAG_THRESHOLD = 4;
@@ -47,7 +56,7 @@ const DRAG_THRESHOLD = 4;
 const loadPen = (): { color: string; width: number } => {
   try {
     const p = JSON.parse(localStorage.getItem(PEN_KEY) || 'null');
-    if (p && /^#[0-9a-f]{6}$/i.test(p.color) && WIDTHS.includes(p.width)) return { color: p.color, width: p.width };
+    if (p && /^#[0-9a-f]{6}$/i.test(p.color) && p.width >= MIN_WIDTH && p.width <= MAX_WIDTH) return { color: p.color, width: p.width };
   } catch { /* fall through to the default pen */ }
   return { color: COLORS[0], width: 4 };
 };
@@ -407,6 +416,15 @@ export const StrokeEditor: React.FC<Props> = ({ strokes: initial, viewport, page
   const picked = strokes.find((s) => selected.has(s.id));
   const color = picked ? picked.color : pen.color;
   const width = picked ? picked.width / unit : pen.width;
+  const widthLabel = String(Number(width.toFixed(1)));
+  const [slider, setSlider] = useState({ pos: 0, width: 0 });
+  // Neighbouring positions can round to one width, so the thumb keeps its own place until the width changes elsewhere.
+  const sliderPos = Math.abs(slider.width - width) < 0.01 ? slider.pos : sliderAt(width);
+  const slideWidth = (pos: number) => {
+    const w = widthAt(pos);
+    setSlider({ pos, width: w });
+    if (Math.abs(w - width) >= 0.01) restyle({ width: w }, `width:${[...selected].join()}`);
+  };
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
   const shape = (s: Stroke) => (
@@ -464,11 +482,20 @@ export const StrokeEditor: React.FC<Props> = ({ strokes: initial, viewport, page
         )}
         {popover === 'width' && (
           <div className="gn-stroke-popover gn-stroke-widths">
-            {WIDTHS.map((w) => (
-              <button key={w} className={Math.abs(w - width) < 0.05 ? 'active' : ''} title={`${w} px`} onClick={() => { restyle({ width: w }); setPopover(null); }}>
-                <span style={{ width: w, height: w }} />
-              </button>
-            ))}
+            <div className="gn-stroke-width-preview">
+              <span style={{ width: width * unit * scale, height: width * unit * scale, background: color }} />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={SLIDER_STEPS}
+              value={sliderPos}
+              aria-label="Thickness"
+              aria-valuetext={`${widthLabel} px`}
+              onChange={(e) => slideWidth(Number(e.target.value))}
+              onPointerUp={() => { groupRef.current = null; }}
+            />
+            <output>{widthLabel} px</output>
           </div>
         )}
         <button className={tool === 'pen' ? 'active' : ''} title="Pen (P)" onClick={() => setTool('pen')}><Pencil size={19} /></button>

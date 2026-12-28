@@ -40,7 +40,7 @@ export function encodeStrokes(strokes: Stroke[]): StoredStroke[] {
       px = x;
       py = y;
     }
-    return { id: s.id, c: s.color, w: Number(s.width.toFixed(2)), p };
+    return { id: s.id, c: s.color, w: Number(s.width.toFixed(4)), p };
   });
 }
 
@@ -203,8 +203,11 @@ export function hitsPoint(s: Stroke, x: number, y: number, reach: number): boole
   return false;
 }
 
-/** Whether any part of the stroke's centre line is inside or crosses the rectangle. */
-export function hitsRect(s: Stroke, rect: Box): boolean {
+/** Whether any part of the stroke, its thickness included, is inside or crosses the rectangle. */
+export function hitsRect(s: Stroke, area: Box): boolean {
+  // Growing the rectangle by half the thickness lets the test below work on the centre line.
+  const m = s.width / 2;
+  const rect = { x: area.x - m, y: area.y - m, w: area.w + s.width, h: area.h + s.width };
   const b = strokeBounds(s);
   const rx = rect.x + rect.w;
   const ry = rect.y + rect.h;
