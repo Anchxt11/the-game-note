@@ -54,11 +54,10 @@ import {
   X,
   CheckSquare,
   RefreshCw,
-  AlertTriangle,
 } from 'lucide-react';
 import { commitFieldOnPress } from '../utils/commitField';
 import { createDragGhosts } from '../utils/dragGhosts';
-import { imageCache } from '../services/imageCache';
+import { MissingPicture } from './MissingPicture';
 import { useImagePreview } from '../services/imagePreview';
 import { BoardIconRenderer, getBoardThemeForTitle } from '../utils/boardIconUtils';
 
@@ -617,51 +616,7 @@ const ImageCard: React.FC<ImageCardProps> = ({
           <span style={{ fontSize: '11px', color: '#64748b' }}>Transferring via end-to-end encrypted sync</span>
         </div>
       ) : !hasImage && hasFileId && isError ? (
-        <div
-          className="image-card-error-placeholder"
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            minHeight: '160px',
-            background: 'rgba(239, 68, 68, 0.04)',
-            border: '1px dashed rgba(239, 68, 68, 0.25)',
-            borderRadius: 0,
-            padding: '20px 16px',
-            color: '#f87171',
-            gap: '8px',
-          }}
-        >
-          <AlertTriangle size={22} />
-          <span style={{ fontSize: '12px', fontWeight: 600 }}>This picture hasn't arrived yet</span>
-          <span style={{ fontSize: '11px', color: '#94a3b8', textAlign: 'center' }}>It shows up by itself once a device that has it is online.</span>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              if (el.content?.file_id) {
-                imageCache.load(el.content.file_id).catch(() => {});
-              }
-            }}
-            onPointerDown={(e) => e.stopPropagation()}
-            onTouchStart={(e) => e.stopPropagation()}
-            style={{
-              background: 'rgba(255, 255, 255, 0.08)',
-              border: '1px solid rgba(255, 255, 255, 0.2)',
-              borderRadius: 6,
-              padding: '6px 14px',
-              minHeight: '36px',
-              color: '#cbd5e1',
-              fontSize: '12px',
-              fontWeight: 500,
-              cursor: 'pointer',
-              touchAction: 'manipulation',
-              userSelect: 'none',
-            }}
-          >
-            Retry Sync
-          </button>
-        </div>
+        <MissingPicture fileId={el.content.file_id} />
       ) : !hasImage ? (
         <div
           className="image-card-empty-placeholder"
