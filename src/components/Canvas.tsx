@@ -56,6 +56,7 @@ import {
   RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
+import { commitFieldOnPress } from '../utils/commitField';
 import { createDragGhosts } from '../utils/dragGhosts';
 import { imageCache } from '../services/imageCache';
 import { useImagePreview } from '../services/imagePreview';
@@ -5050,7 +5051,9 @@ export const Canvas: React.FC<CanvasProps> = ({
                   onPointerDown={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => e.stopPropagation()}
                   onBlur={(e) => {
-                    onContentChange(el.id, { ...el.content, title: e.target.value });
+                    if (e.target.value !== (el.content.title || 'New Board')) {
+                      onContentChange(el.id, { ...el.content, title: e.target.value });
+                    }
                     onSetEditingElement(null);
                   }}
                   onKeyDown={(e) => {
@@ -5748,7 +5751,9 @@ export const Canvas: React.FC<CanvasProps> = ({
                   defaultValue={el.content.title || 'New Column'}
                   autoFocus
                   onBlur={(e) => {
-                    onContentChange(el.id, { ...el.content, title: e.target.value });
+                    if (e.target.value !== (el.content.title || 'New Column')) {
+                      onContentChange(el.id, { ...el.content, title: e.target.value });
+                    }
                     onSetEditingElement(null);
                   }}
                   onKeyDown={(e) => {
@@ -6014,7 +6019,9 @@ export const Canvas: React.FC<CanvasProps> = ({
                 onPointerDown={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => e.stopPropagation()}
                 onBlur={(e) => {
-                  onContentChange(el.id, { ...el.content, title: e.target.value });
+                  if (e.target.value !== (el.content.title || 'New Board')) {
+                    onContentChange(el.id, { ...el.content, title: e.target.value });
+                  }
                   onSetEditingElement(null);
                 }}
                 onKeyDown={(e) => {
@@ -6251,6 +6258,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       className={`canvas-viewport ${isSpacePressed ? 'space-pressed' : ''} ${isPanning ? 'is-panning' : ''}`}
       data-pan-x={pan.x}
       data-pan-y={pan.y}
+      onPointerDownCapture={(e) => commitFieldOnPress(e.target)}
       onPointerDown={handlePointerDown}
       onMouseDown={handlePointerDown}
       onDoubleClick={handleDoubleClick}
