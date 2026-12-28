@@ -1,4 +1,5 @@
 import { Env } from "./types";
+import { handlePictures } from "./pictures";
 export { MailboxDurableObject } from "./mailbox_do";
 
 async function hashToken(token: string): Promise<string> {
@@ -57,6 +58,9 @@ export default {
 
     try {
       const groupId = await hashToken(token);
+      if (url.pathname === "/mailbox/pictures" || url.pathname.startsWith("/mailbox/pictures/")) {
+        return await handlePictures(request, url.pathname, groupId, env);
+      }
       const doId = env.MAILBOX_DO.idFromName(groupId);
       const stub = env.MAILBOX_DO.get(doId);
 

@@ -296,6 +296,8 @@ export interface SyncStatus {
   cloud_limit_reset_at: number | null;
   /** The relay is an older version that can't show who is working on which card. */
   relay_outdated: boolean;
+  /** Why pictures don't travel through the relay. Null when they do. */
+  picture_problem: 'no_storage' | 'full' | 'too_large' | null;
 }
 
 export interface PeerHealth {

@@ -11,3 +11,12 @@ bindings = [
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["MailboxDurableObject"]
+
+# Storage for pictures. To run a relay without it, delete these lines.
+[[r2_buckets]]
+binding = "PICTURES"
+bucket_name = "gamenote-pictures"
+
+[vars]
+# Uploads stop here, because R2 is only free up to 10 GB.
+PICTURE_LIMIT_GB = 9

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use base64::prelude::*;
@@ -104,6 +105,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// An upload can be a batch of a megabyte or more.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Enough for the largest picture at about 0.4 Mbit/s.
+const PICTURE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Zero-knowledge client communicating with the Cloudflare Worker + SQLite Durable Object mailbox.
 /// Payloads are always encrypted end-to-end with XChaCha20-Poly1305 before uploading.
@@ -414,6 +417,81 @@ impl MailboxClient {
         Ok(true)
     }
 
+    /// Ids of all pictures of this board that the relay has.
+    pub async fn list_pictures(&self) -> std::result::Result<HashSet<String>, TransportError> {
+        #[derive(Deserialize)]
+        struct Pictures {
+            ids: HashSet<String>,
+        }
+        let resp = self
+            .download_client
+            .get(format!("{}/mailbox/pictures", self.base_url))
+            .bearer_auth(&self.mailbox_token)
+            .send()
+            .await
+            .map_err(|e| self.map_reqwest_error(e))?;
+        // Relays from before pictures don't know the address.
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(TransportError::NoPictureStorage);
+        }
+        let resp = self.check_picture_response(resp).await?;
+        let pictures: Pictures = resp
+            .json()
+            .await
+            .map_err(|e| TransportError::Other(format!("Invalid list of pictures: {}", e)))?;
+        Ok(pictures.ids)
+    }
+
+    /// Encrypts and uploads a picture.
+    pub async fn put_picture(&self, id: &str, bytes: &[u8]) -> std::result::Result<(), TransportError> {
+        let (ciphertext, nonce) = encrypt_payload(&self.sync_keys.enc_key, bytes, &picture_aad(id))
+            .map_err(|e| TransportError::Other(e.to_string()))?;
+        let resp = self
+            .client
+            .put(format!("{}/mailbox/pictures/{}", self.base_url, id))
+            .bearer_auth(&self.mailbox_token)
+            .timeout(PICTURE_UPLOAD_TIMEOUT)
+            .body([nonce.as_slice(), &ciphertext].concat())
+            .send()
+            .await
+            .map_err(|e| self.map_reqwest_error(e))?;
+        self.check_picture_response(resp).await.map(|_| ())
+    }
+
+    /// Downloads and decrypts a picture. `Corrupt` when it isn't what was uploaded under this id.
+    pub async fn get_picture(&self, id: &str) -> std::result::Result<Vec<u8>, TransportError> {
+        let resp = self
+            .download_client
+            .get(format!("{}/mailbox/pictures/{}", self.base_url, id))
+            .bearer_auth(&self.mailbox_token)
+            .send()
+            .await
+            .map_err(|e| self.map_reqwest_error(e))?;
+        let resp = self.check_picture_response(resp).await?;
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| TransportError::Unreachable(format!("The download broke off: {}", e)))?;
+        let (nonce, ciphertext) = body
+            .split_first_chunk::<XCHACHA20_NONCE_SIZE>()
+            .ok_or_else(|| TransportError::Corrupt("The picture is too short".to_string()))?;
+        decrypt_payload(&self.sync_keys.enc_key, ciphertext, nonce, &picture_aad(id))
+            .map_err(|e| TransportError::Corrupt(e.to_string()))
+    }
+
+    async fn check_picture_response(&self, resp: reqwest::Response) -> std::result::Result<reqwest::Response, TransportError> {
+        let status = resp.status();
+        match status.as_u16() {
+            501 => Err(TransportError::NoPictureStorage),
+            507 => Err(TransportError::PictureStorageFull),
+            _ if status.is_success() => Ok(resp),
+            _ => {
+                let body = resp.text().await.unwrap_or_default();
+                Err(self.map_status_error(status, &body))
+            }
+        }
+    }
+
     /// Opens the live event stream (`/mailbox/events`) and yields new batches and presence notes.
     /// The stream ends when the connection drops. It never reconnects by itself, so that the caller
     /// controls how often a new (billed) request is made.
@@ -458,6 +536,11 @@ impl MailboxClient {
 
         Ok(Box::pin(stream))
     }
+}
+
+/// Ties an encrypted picture to its id, so the relay can't hand out one in place of another.
+fn picture_aad(id: &str) -> Vec<u8> {
+    compute_aad(PROTOCOL_VERSION, id, "picture", 1)
 }
 
 /// Tidies up a typed relay address: adds a missing `https://` and drops a trailing slash.

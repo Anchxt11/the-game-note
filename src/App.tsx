@@ -477,6 +477,16 @@ export const App: React.FC = () => {
     };
   }, [refreshCurrentBoardElements]);
 
+  // Pictures arrive some time after the cards that show them.
+  useEffect(() => {
+    const unlisten = listen<string>('picture-stored', (e) => {
+      imageCache.arrived(e.payload).catch(() => {});
+    });
+    return () => {
+      unlisten.then((stop) => stop());
+    };
+  }, []);
+
   // Phase 5: Sync + reload on app open/focus/resume. The Rust side runs the background sync and
   // emits 'sync-applied' when something arrives, so no timer is needed here.
   useEffect(() => {

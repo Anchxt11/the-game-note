@@ -144,14 +144,18 @@ impl AppState {
         tauri::async_runtime::spawn(async move {
             let _in_use = in_use;
             let state = app.state::<AppState>();
+            let last_sync = async {
+                let edits = space.coordinator.sync_mailbox_cycle(MailboxCheck::Force);
+                let Ok(stats) = tokio::time::timeout(Duration::from_secs(20), edits).await else { return };
+                if stats.is_ok_and(|s| s.rows_pulled > 0) {
+                    state.report_news(&app, &space.id);
+                }
+                // A picture can take a while. What doesn't make it goes out when the board is next open.
+                let _ = tokio::time::timeout(Duration::from_secs(120), space.coordinator.sync_pictures()).await;
+            };
             tokio::select! {
                 _ = state.let_go.notified() => {}
-                _ = tokio::time::sleep(Duration::from_secs(20)) => {}
-                stats = space.coordinator.sync_mailbox_cycle(MailboxCheck::Force) => {
-                    if stats.is_ok_and(|s| s.rows_pulled > 0) {
-                        state.report_news(&app, &space.id);
-                    }
-                }
+                _ = last_sync => {}
             }
         });
     }
@@ -303,6 +307,22 @@ impl ActiveSpace {
                 tauri::async_runtime::spawn(async move { emit_status(&app, &coordinator).await });
             };
             coordinator.run_mailbox_listener(on_update).await;
+        });
+
+        let coordinator = self.coordinator.clone();
+        self.spawn(async move { coordinator.run_picture_sync().await });
+
+        // Pictures arrive after the cards that show them, over the relay or Wi-Fi.
+        let (mut stored, app_pictures) = (self.storage.subscribe_stored(), app.clone());
+        self.spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                match stored.recv().await {
+                    Ok(id) => { let _ = app_pictures.emit("picture-stored", id); }
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                }
+            }
         });
 
         // Background tick (every 2 seconds) for Wi-Fi peers. It only contacts the cloud mailbox when

@@ -635,8 +635,7 @@ async fn handle_put_file(
         ));
     };
 
-    let path = storage.root_dir().join(&id);
-    std::fs::write(&path, &body).map_err(|e| {
+    storage.store_file(&id, &body).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
