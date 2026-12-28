@@ -111,7 +111,7 @@ The relay keeps pictures in [Cloudflare R2](https://developers.cloudflare.com/r2
 
 **Setting it up**, also for a relay you already have:
 1. Open **R2 object storage** in the [Cloudflare dashboard](https://dash.cloudflare.com/) and turn it on. Cloudflare may ask for a payment method.
-2. Get the latest version of this repo and run the commands above again, from `npm install` on. The relay's address, your links and your boards stay the same.
+2. Get the latest version of this repo (`git pull`, and check that `mailbox/src/pictures.ts` is there) and run the commands above again, from `npm install` on. The output of the last one should list `PICTURES`. The relay's address, your links and your boards stay the same.
 3. Have everyone update Game Note. Pictures that are already on your boards are uploaded when somebody who has them opens the board.
 
 **Costs**: R2 is free up to 10 GB, so the relay stops taking new pictures at 9 GB. Change `PICTURE_LIMIT_GB` in `mailbox/wrangler.toml` to allow more. Each picture takes one request to upload and one per device to download, plus now and then one to see what is there. They don't count towards the Durable Objects limit.
