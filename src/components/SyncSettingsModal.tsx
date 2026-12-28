@@ -403,6 +403,14 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
                                 className="gn-sync-input"
                                 value={deviceNameInput}
                                 onChange={(e) => setDeviceNameInput(e.target.value)}
+                                onBlur={() => {
+                                  if (deviceNameInput.trim() && deviceNameInput.trim() !== config.device_name) {
+                                    handleSaveDeviceName();
+                                  } else {
+                                    setIsEditingName(false);
+                                    setDeviceNameInput(config.device_name);
+                                  }
+                                }}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter') handleSaveDeviceName();
                                   if (e.key === 'Escape') {

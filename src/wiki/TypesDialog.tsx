@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, Plus, ArrowUp, ArrowDown, Trash2, Archive, Package, Search } from 'lucide-react';
 import { useBackButton } from '../utils/backButton';
+import { commitFocusedField } from '../utils/commitField';
 import { useWiki } from './WikiContext';
 import { wikiApi } from './api';
 import { WikiIcon, ICON_NAMES } from './wikiUtils';
@@ -46,7 +47,10 @@ export const TypesDialog: React.FC = () => {
     wiki.setSchema(await wikiApi.getWikiSchema(wiki.gameBoardId));
   };
 
-  const close = () => wiki.setTypesDialogOpen(false);
+  const close = () => {
+    commitFocusedField();
+    wiki.setTypesDialogOpen(false);
+  };
   useBackButton(true, close);
   if (!schema || !wiki.gameBoardId) return null;
   const gameId = wiki.gameBoardId;

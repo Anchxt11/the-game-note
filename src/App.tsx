@@ -59,6 +59,7 @@ import { TypesDialog } from './wiki/TypesDialog';
 import { CanvasViewApi } from './utils/canvasView';
 import { Sketchpad } from './draw/StrokeEditor';
 import { SKETCH_CARD, SKETCH_PAGE, Stroke, boxOf, decodeStrokes, drawingBox, encodeStrokes, isStrokeCard, mergeStrokes } from './draw/strokes';
+import { commitFocusedField } from './utils/commitField';
 import './wiki/wiki.css';
 import './index.css';
 
@@ -105,7 +106,15 @@ export const App: React.FC = () => {
   const [activeTool, setActiveTool] = useState<ToolType>('select');
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [editingElementId, setEditingElementId] = useState<string | null>(null);
+  const [editingElementId, setEditingElementIdState] = useState<string | null>(null);
+  const editingElementIdRef = useRef(editingElementId);
+  editingElementIdRef.current = editingElementId;
+  const setEditingElementId = useCallback((id: string | null) => {
+    // The card's text field goes away when editing ends, so what was typed is saved first.
+    const open = editingElementIdRef.current;
+    if (open && open !== id) commitFocusedField(document.getElementById(`milanote-el-${open}`));
+    setEditingElementIdState(id);
+  }, []);
   /** The open stroke editor: the Draw overlay (`element` null for a new drawing) or a sketchpad. */
   const [strokeSession, setStrokeSession] = useState<{ kind: 'drawing' | 'sketch'; element: Element | null } | null>(null);
   const [renamingLinkId, setRenamingLinkId] = useState<string | null>(null);
@@ -340,9 +349,6 @@ export const App: React.FC = () => {
 
   const currentBoardIdRef = useRef(currentBoardId);
   currentBoardIdRef.current = currentBoardId;
-
-  const editingElementIdRef = useRef(editingElementId);
-  editingElementIdRef.current = editingElementId;
 
   /** What is on screen, including edits React hasn't rendered yet. */
   const elementsRef = useRef(elements);

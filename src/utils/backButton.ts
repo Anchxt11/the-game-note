@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { addPluginListener, type PluginListener } from '@tauri-apps/api/core';
+import { commitFocusedField } from './commitField';
 import { isAndroid } from './platform';
 
 type Handler = { current: () => void };
@@ -10,7 +11,10 @@ let listener: Promise<PluginListener | null> | null = null;
 
 const sync = () => {
   if (layers.length > 0 && !listener) {
-    listener = addPluginListener('app', 'back-button', () => layers[layers.length - 1]?.current())
+    listener = addPluginListener('app', 'back-button', () => {
+      commitFocusedField();
+      layers[layers.length - 1]?.current();
+    })
       .catch((e) => { console.warn('Back button unavailable', e); return null; });
   } else if (layers.length === 0 && listener) {
     // With no listener Android handles Back itself, which leaves the app.
