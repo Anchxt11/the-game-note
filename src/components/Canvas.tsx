@@ -2345,9 +2345,13 @@ export const Canvas: React.FC<CanvasProps> = ({
         refreshBounds();
         glideTo(getFitView(containerRef.current.getBoundingClientRect()));
       },
+      center: () => {
+        const rect = containerRef.current?.getBoundingClientRect();
+        return rect ? screenToCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2) : null;
+      },
     };
     return () => { viewApiRef.current = null; };
-  }, [viewApiRef, zoomTo, glideTo, getFitView, refreshBounds]);
+  }, [viewApiRef, zoomTo, glideTo, getFitView, refreshBounds, screenToCanvas]);
 
   const handleWheel = useCallback((e: WheelEvent | React.WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {

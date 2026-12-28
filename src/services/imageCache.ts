@@ -56,57 +56,32 @@ export const imageCache = {
  * attachment, falling back to a direct URL if provided.
  */
 export const useImageAttachment = (fileId?: string, fallbackUrl?: string) => {
-  const [url, setUrl] = useState<string | undefined>(() => {
-    if (fileId && imageCache.has(fileId)) {
-      return imageCache.get(fileId);
-    }
-    return fallbackUrl;
-  });
-  const [loading, setLoading] = useState<boolean>(() => {
-    return Boolean(fileId && !imageCache.has(fileId));
-  });
-  const [error, setError] = useState<boolean>(false);
+  const [, refresh] = useState(0);
+  const [failedId, setFailedId] = useState<string | undefined>();
+
+  // Looked up on every render, never kept in state: when a card's picture is replaced, state
+  // would still hold the old picture for one render, and callers would file it under the new id.
+  const cached = fileId ? imageCache.get(fileId) : undefined;
 
   useEffect(() => {
-    if (!fileId) {
-      setUrl(fallbackUrl);
-      setLoading(false);
-      setError(false);
-      return;
-    }
-
+    if (!fileId || cached) return;
     if (imageCache.has(fileId)) {
-      setUrl(imageCache.get(fileId));
-      setLoading(false);
-      setError(false);
+      // Arrived between this render and its effect.
+      refresh((n) => n + 1);
       return;
     }
 
-    setLoading(true);
-    setError(false);
     let cancelled = false;
+    setFailedId(undefined);
 
-    imageCache
-      .load(fileId)
-      .then((dataUrl) => {
-        if (!cancelled) {
-          setUrl(dataUrl);
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          console.warn(`Could not load image attachment ${fileId}:`, err);
-          setError(true);
-          setLoading(false);
-        }
-      });
+    const unsubscribe = imageCache.subscribe((updatedId) => {
+      if (updatedId === fileId && !cancelled) refresh((n) => n + 1);
+    });
 
-    const unsubscribe = imageCache.subscribe((updatedId, updatedUrl) => {
-      if (updatedId === fileId && !cancelled) {
-        setUrl(updatedUrl);
-        setLoading(false);
-        setError(false);
+    imageCache.load(fileId).catch((err) => {
+      if (!cancelled) {
+        console.warn(`Could not load image attachment ${fileId}:`, err);
+        setFailedId(fileId);
       }
     });
 
@@ -114,7 +89,8 @@ export const useImageAttachment = (fileId?: string, fallbackUrl?: string) => {
       cancelled = true;
       unsubscribe();
     };
-  }, [fileId, fallbackUrl]);
+  }, [fileId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  return { url: url || fallbackUrl, loading, error };
+  const error = Boolean(fileId && !cached && failedId === fileId);
+  return { url: cached || fallbackUrl, loading: Boolean(fileId && !cached && !error), error };
 };

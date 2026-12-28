@@ -7,7 +7,7 @@ import {
   Edit2,
   Trash2,
   Contrast,
-  Upload
+  RefreshCw
 } from 'lucide-react';
 import { Element } from '../types';
 
@@ -98,16 +98,16 @@ export const ImageActionSidebar: React.FC<ImageActionSidebarProps> = ({
         }}
       />
 
-      {/* UPLOAD / REPLACE IMAGE ACTION BUTTON */}
+      {/* REPLACE IMAGE ACTION BUTTON */}
       <button 
         className="note-action-btn"
         onClick={() => fileInputRef.current?.click()}
-        title="Upload or replace image"
+        title="Replace this image"
       >
         <div className="note-action-icon-wrap">
-          <Upload size={18} />
+          <RefreshCw size={18} />
         </div>
-        <span className="note-action-label">Upload</span>
+        <span className="note-action-label">Replace</span>
       </button>
 
       {/* COLOR ACTION BUTTON */}

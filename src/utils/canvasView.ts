@@ -17,6 +17,8 @@ export interface CanvasViewApi {
   zoomBy: (delta: number) => void;
   zoomTo: (scale: number) => void;
   fit: () => void;
+  /** The point of the board in the middle of the screen. */
+  center: () => Point | null;
 }
 
 const viewKey = (boardId: string) => `gn_view_${boardId}`;
