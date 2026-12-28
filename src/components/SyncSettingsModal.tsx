@@ -34,6 +34,17 @@ interface SyncSettingsModalProps {
   isShareOpen: boolean;
 }
 
+const PICTURE_PROBLEMS: Record<NonNullable<SyncStatus['picture_problem']>, React.ReactNode> = {
+  no_storage: (
+    <>
+      This relay can't pass on pictures yet, so they only travel over Wi-Fi. Its owner can turn this on:
+      see <b>Pictures over the relay</b> in the README.
+    </>
+  ),
+  full: "The relay's picture storage is full. New pictures only travel over Wi-Fi until its owner makes room or raises the limit.",
+  too_large: 'A picture on this board is larger than 25 MB. It stays on the devices that already have it.',
+};
+
 export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, onClose, onSyncApplied, onShare, isShareOpen }) => {
   const [config, setConfig] = useState<SyncConfig | null>(null);
   const [status, setStatus] = useState<SyncStatus | null>(null);
@@ -590,6 +601,10 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({ isOpen, on
                         This relay needs an update before it can show who is working on which card. Everything else works.
                         Its owner can update it with <code>cd mailbox &amp;&amp; npx wrangler deploy</code>.
                       </div>
+                    )}
+
+                    {config.mailbox.enabled && status?.picture_problem && (
+                      <div className="gn-sync-hint">{PICTURE_PROBLEMS[status.picture_problem]}</div>
                     )}
 
                     {config.mailbox.enabled && config.mailbox.url && (

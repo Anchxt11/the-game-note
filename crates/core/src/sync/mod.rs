@@ -2,6 +2,7 @@ pub mod config;
 pub mod coordinator;
 pub mod cursors;
 pub mod engine;
+pub mod pictures;
 pub mod presence;
 pub mod protocol;
 

@@ -28,4 +28,7 @@ export interface AckRequest {
 
 export interface Env {
   MAILBOX_DO: DurableObjectNamespace;
+  /** Missing when the relay was set up without R2. */
+  PICTURES?: R2Bucket;
+  PICTURE_LIMIT_GB?: string | number;
 }

@@ -4,6 +4,7 @@ use base64::prelude::*;
 use directories::ProjectDirs;
 use rusqlite::{params, Connection};
 use serde_json::Value as JsonValue;
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::crypto::compute_file_id;
@@ -12,6 +13,18 @@ use crate::error::{AppError, Result};
 #[derive(Debug, Clone)]
 pub struct FileStorage {
     root_dir: PathBuf,
+    stored: broadcast::Sender<String>,
+}
+
+impl FileStorage {
+    fn at(root_dir: PathBuf) -> Self {
+        Self { root_dir, stored: broadcast::channel(256).0 }
+    }
+
+    /// Announces the id of every file that `store_file` adds.
+    pub fn subscribe_stored(&self) -> broadcast::Receiver<String> {
+        self.stored.subscribe()
+    }
 }
 
 impl FileStorage {
@@ -25,13 +38,13 @@ impl FileStorage {
             .ok_or_else(|| AppError::InvalidOperation("Failed to determine project data directory".into()))?;
         let root_dir = proj_dirs.data_dir().join("files");
         fs::create_dir_all(&root_dir)?;
-        Ok(Self { root_dir })
+        Ok(Self::at(root_dir))
     }
 
     pub fn open_dir<P: AsRef<Path>>(dir: P) -> Result<Self> {
         let root_dir = dir.as_ref().to_path_buf();
         fs::create_dir_all(&root_dir)?;
-        Ok(Self { root_dir })
+        Ok(Self::at(root_dir))
     }
 
     pub fn import_file<P: AsRef<Path>>(&self, source_path: P) -> Result<String> {
@@ -102,6 +115,7 @@ impl FileStorage {
         let temp_path = self.root_dir.join(&temp_filename);
         fs::write(&temp_path, bytes)?;
         fs::rename(&temp_path, &dest_path)?;
+        let _ = self.stored.send(file_id.to_string());
         Ok(())
     }
 

@@ -4,6 +4,8 @@ import { ipcService } from './ipc';
 // In-memory data URL cache for content-addressed files
 const cache = new Map<string, string>();
 const pendingFetches = new Map<string, Promise<string>>();
+// Pictures a card asked for before they had arrived from another device
+const notHereYet = new Set<string>();
 const listeners = new Set<(fileId: string, url: string) => void>();
 
 export const imageCache = {
@@ -33,7 +35,11 @@ export const imageCache = {
         const dataUrl = await ipcService.getImageFile(fileId);
         cache.set(fileId, dataUrl);
         listeners.forEach((cb) => cb(fileId, dataUrl));
+        notHereYet.delete(fileId);
         return dataUrl;
+      } catch (err) {
+        notHereYet.add(fileId);
+        throw err;
       } finally {
         pendingFetches.delete(fileId);
       }
@@ -41,6 +47,12 @@ export const imageCache = {
 
     pendingFetches.set(fileId, promise);
     return promise;
+  },
+
+  /** Shows a picture that just arrived, if a card is waiting for it. */
+  arrived: async (fileId: string): Promise<void> => {
+    await pendingFetches.get(fileId)?.catch(() => undefined);
+    if (notHereYet.has(fileId)) await imageCache.load(fileId);
   },
 
   subscribe: (callback: (fileId: string, url: string) => void): (() => void) => {

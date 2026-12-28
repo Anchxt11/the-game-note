@@ -47,6 +47,11 @@ pub enum TransportError {
     /// The Cloudflare account used up its free daily allowance (resets at 00:00 UTC).
     #[error("Cloudflare free daily limit reached")]
     DailyLimitReached,
+    /// The relay is an older version, or was set up without storage for pictures.
+    #[error("The relay has no storage for pictures")]
+    NoPictureStorage,
+    #[error("The relay's storage for pictures is full")]
+    PictureStorageFull,
     #[error("Payload too large: {0}")]
     PayloadTooLarge(String),
     #[error("Corrupt payload: {0}")]

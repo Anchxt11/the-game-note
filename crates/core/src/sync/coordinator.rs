@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock};
 
 use crate::crypto::SyncKeys;
 use crate::db::Database;
@@ -11,7 +11,8 @@ use crate::error::{AppError, Result};
 use crate::sync::cursors::{self, CursorDirection};
 use crate::sync::engine::{sync_with_peer, SyncStats};
 use crate::sync::presence::{Presence, Route};
-use crate::storage::{is_valid_file_id, FileStorage};
+use crate::sync::pictures::{referenced_file_ids, PictureProblem, PictureSync};
+use crate::storage::FileStorage;
 use crate::transport::client::HttpClient;
 use crate::transport::mailbox::{pull_from_mailbox, push_to_mailbox, upload_full_copy, MailboxClient, MailboxEvent, MailboxSyncStats};
 use crate::transport::{Transport, TransportKind};
@@ -65,6 +66,9 @@ pub struct SyncStatus {
     /// The relay is an older version that can't show who is working on what.
     #[serde(default)]
     pub relay_outdated: bool,
+    /// Why pictures don't travel through the relay, if they don't.
+    #[serde(default)]
+    pub picture_problem: Option<PictureProblem>,
 }
 
 // Every mailbox request counts towards Cloudflare's free allowance (100,000 a day, shared by all
@@ -137,7 +141,7 @@ fn retry_delay_secs(failures: u32) -> u64 {
 }
 
 /// Cloudflare resets the free daily limits at 00:00 UTC.
-fn next_daily_reset_ms(now: i64) -> i64 {
+pub(crate) fn next_daily_reset_ms(now: i64) -> i64 {
     const DAY_MS: i64 = 24 * 60 * 60 * 1000;
     (now.div_euclid(DAY_MS) + 1) * DAY_MS
 }
@@ -171,6 +175,8 @@ pub struct SyncCoordinator {
     presence: Arc<Presence>,
     /// The relay is an older version that can't pass on presence notes.
     relay_outdated: Arc<AtomicBool>,
+    pictures: PictureSync,
+    pictures_now: Notify,
 }
 
 impl SyncCoordinator {
@@ -206,6 +212,8 @@ impl SyncCoordinator {
             db,
             presence: Arc::new(Presence::new(device)),
             relay_outdated: Arc::new(AtomicBool::new(false)),
+            pictures: PictureSync::default(),
+            pictures_now: Notify::new(),
             peers: Arc::new(RwLock::new(peers)),
             sync_keys: Arc::new(RwLock::new(sync_keys)),
             auth_token: Arc::new(RwLock::new(auth_token)),
@@ -516,6 +524,33 @@ impl SyncCoordinator {
         }
     }
 
+    /// Exchanges pictures with the relay. Returns how many arrived.
+    pub async fn sync_pictures(&self) -> Result<usize> {
+        let (Some(client), Some(storage), Some(keys)) =
+            (self.mailbox_client().await, self.get_storage().await, self.get_sync_keys().await)
+        else {
+            return Ok(0);
+        };
+        self.pictures.sync(&self.db, &storage, &client, &keys).await
+    }
+
+    /// Keeps pictures in step with the relay for as long as the board is open. Separate from the
+    /// other sync, so a large picture never holds up edits.
+    pub async fn run_picture_sync(&self) {
+        loop {
+            tokio::select! {
+                _ = self.pictures_now.notified() => self.pictures.try_again_now().await,
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            }
+            if self.is_paused() {
+                continue;
+            }
+            if let Err(e) = self.sync_pictures().await {
+                log::warn!("Could not sync pictures: {}", e);
+            }
+        }
+    }
+
     pub fn presence(&self) -> Arc<Presence> {
         self.presence.clone()
     }
@@ -686,6 +721,10 @@ impl SyncCoordinator {
     ) -> Result<Vec<(String, SyncStats)>> {
         if self.is_paused() {
             return Ok(Vec::new());
+        }
+
+        if check == MailboxCheck::Force {
+            self.pictures_now.notify_one();
         }
 
         // Only show "syncing" when somebody asked for it, not on every background tick.
@@ -925,36 +964,8 @@ impl SyncCoordinator {
         };
         let sync_keys = self.sync_keys.read().await.clone();
 
-        // 1. Scan all file_ids referenced in the local database
-        let local_referenced_ids = {
-            let conn = self.db.conn();
-            let mut stmt = match conn.prepare(
-                "SELECT content FROM elements WHERE content LIKE '%\"file_id\"%'"
-            ) {
-                Ok(s) => s,
-                Err(_) => return Ok(0),
-            };
-            let rows = match stmt.query_map([], |row| row.get::<_, String>(0)) {
-                Ok(r) => r,
-                Err(_) => return Ok(0),
-            };
-            let mut ids = std::collections::HashSet::new();
-            for r in rows {
-                if let Ok(c) = r {
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&c) {
-                        if let Some(fid) = json.get("file_id").and_then(|v| v.as_str()) {
-                            if is_valid_file_id(fid) {
-                                ids.insert(fid.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-            drop(stmt);
-            // Wiki entry images ("file:<id>" in entries.image_ref and image properties).
-            ids.extend(crate::wiki::referenced_file_ids(&conn));
-            ids
-        };
+        // 1. All file_ids referenced in the local database
+        let local_referenced_ids = referenced_file_ids(&self.db);
 
         // 2. Filter for files that we are missing locally
         let missing_locally: Vec<String> = local_referenced_ids
@@ -1203,6 +1214,7 @@ impl SyncCoordinator {
             peers: peer_statuses,
             cloud_limit_reset_at,
             relay_outdated: self.is_relay_outdated(),
+            picture_problem: if is_mailbox_configured { self.pictures.problem() } else { None },
         })
     }
 

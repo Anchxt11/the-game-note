@@ -64,7 +64,7 @@ To use your own board on a second device, choose **It's on my other device** the
 - **Local Wi-Fi** — Devices on the same network find each other and sync directly, with no internet connection and no cloud quota. Without a relay, people can only join while they are on your Wi-Fi and you have the board open.
 - **Cloud relay** — For people on other networks. Enter your relay's address when you create your board, or later in **Settings → Cloud relay**. Your collaborators don't need a relay of their own: they use yours through the link. Opening **Share** puts a full copy of the board on the relay, so people can join while you're offline.
 
-Everything sent through a relay is encrypted with **XChaCha20-Poly1305** before it leaves your device. The relay only passes on ciphertext and cannot read your notes. Image files are only transferred over local Wi-Fi.
+Everything sent through a relay is encrypted with **XChaCha20-Poly1305** before it leaves your device. The relay only passes on ciphertext and cannot read your notes. Pictures are encrypted the same way and travel through the relay once its owner has [turned that on](#pictures-over-the-relay). Otherwise they are only transferred over local Wi-Fi.
 
 ### Editing Together
 Every comment, to-do and table cell is saved separately, so people can change different things on the same card at the same time. If two people change the *same* text, the newest edit is shown and the card gets a **2 versions** mark. Open it to read, copy or restore the other text. This also works for edits made offline. Undo only takes back your own changes.
@@ -91,7 +91,10 @@ cd the-game-note/mailbox
 npm install
 npx wrangler login
 
-# 3. Deploy to your Cloudflare account
+# 3. Create the storage for pictures (see below; needs R2 turned on in your Cloudflare dashboard)
+npx wrangler r2 bucket create gamenote-pictures
+
+# 4. Deploy to your Cloudflare account
 npx wrangler deploy
 ```
 
@@ -102,6 +105,18 @@ Deployed gamenote-mailbox triggers:
 ```
 
 Enter that URL when you create your board, or in **Settings → Cloud relay** for a board you already have.
+
+#### Pictures over the Relay
+The relay keeps pictures in [Cloudflare R2](https://developers.cloudflare.com/r2/pricing/), so everyone gets them, even while your computer is off. They are encrypted on your device first.
+
+**Setting it up**, also for a relay you already have:
+1. Open **R2 object storage** in the [Cloudflare dashboard](https://dash.cloudflare.com/) and turn it on. Cloudflare may ask for a payment method.
+2. Get the latest version of this repo and run the commands above again, from `npm install` on. The relay's address, your links and your boards stay the same.
+3. Have everyone update Game Note. Pictures that are already on your boards are uploaded when somebody who has them opens the board.
+
+**Costs**: R2 is free up to 10 GB, so the relay stops taking new pictures at 9 GB. Change `PICTURE_LIMIT_GB` in `mailbox/wrangler.toml` to allow more. Each picture takes one request to upload and one per device to download, plus now and then one to see what is there. They don't count towards the Durable Objects limit.
+
+**Good to know**: pictures over 25 MB aren't sent. Pictures you delete from a board stay in the storage. To run a relay without pictures, skip `r2 bucket create` and delete the `[[r2_buckets]]` lines in `mailbox/wrangler.toml`.
 
 #### Syncing on Local WIFI/LAN
 

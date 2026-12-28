@@ -634,7 +634,8 @@ const ImageCard: React.FC<ImageCardProps> = ({
           }}
         >
           <AlertTriangle size={22} />
-          <span style={{ fontSize: '12px', fontWeight: 600 }}>Image attachment missing</span>
+          <span style={{ fontSize: '12px', fontWeight: 600 }}>This picture hasn't arrived yet</span>
+          <span style={{ fontSize: '11px', color: '#94a3b8', textAlign: 'center' }}>It shows up by itself once a device that has it is online.</span>
           <button
             onClick={(e) => {
               e.stopPropagation();
