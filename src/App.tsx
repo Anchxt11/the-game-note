@@ -1463,7 +1463,7 @@ export const App: React.FC = () => {
       y,
       width: defaultWidth,
       height: defaultHeight,
-      z_index: elements.length + 10,
+      z_index: topZIndex(),
       content: initialContent,
       style: initialStyle,
     });
@@ -1677,6 +1677,9 @@ export const App: React.FC = () => {
     img.src = dataUrl;
   }, [elements, handleContentChange, handleUpdateElementPositions, recordHistory]);
 
+  /** Moving a card raises it, so the number of cards says nothing about which one is on top. */
+  const topZIndex = () => Math.max(10, ...elementsRef.current.map((el) => el.z_index || 10)) + 1;
+
   const handleAddImageFromDrawer = async (url: string, caption: string = '') => {
     recordHistory(elements);
     let fileId: string | undefined = undefined;
@@ -1695,14 +1698,26 @@ export const App: React.FC = () => {
       }
     }
 
+    // In view, and never exactly over another card: a new picture that covers or hides
+    // behind the last one looks like the wrong picture was added.
+    const center = canvasViewRef.current?.center() ?? { x: 390, y: 270 };
+    let x = Math.round(center.x - 170);
+    let y = Math.round(center.y - 110);
+    const isTaken = () => elementsRef.current.some((el) =>
+      !el.style?.is_unsorted && !el.style?.parent_column_id && Math.abs(el.x - x) < 24 && Math.abs(el.y - y) < 24);
+    while (isTaken()) {
+      x += 32;
+      y += 32;
+    }
+
     const newEl = await ipcService.createElement({
       board_id: currentBoardId,
       element_type: 'image',
-      x: 220,
-      y: 160,
+      x,
+      y,
       width: 340,
       height: 220,
-      z_index: elements.length + 10,
+      z_index: topZIndex(),
       content: { url: cleanUrl, file_id: fileId, mime_type: mimeType, caption },
       style: { color_tint: 'charcoal', parent_column_id: null },
     });
