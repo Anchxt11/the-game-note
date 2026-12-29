@@ -766,3 +766,5 @@
 .gn-sim-panel .gn-sim-form { margin-top: 0; padding-top: 0; border-top: 0; }
 .gn-sim-panel .gn-mx-detail { padding: 10px; }
 .gn-sim-panel .gn-mx-detail + .gn-sim-form { border-top: 1px solid var(--gn-sim-line); padding-top: 10px; }
+.gn-scaled-card { position: relative; width: 100%; min-width: 0; overflow: hidden; }
+.gn-scaled-card-inner { position: absolute; top: 0; left: 0; }

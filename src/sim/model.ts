@@ -314,3 +314,20 @@ export const defaultBalancingContent = (
   };
   return { content, width: 560, height: 300 };
 };
+
+export const BALANCING_TYPES = ['simulation', 'matrix', 'sweep'] as const;
+export const isBalancingCard = (type: string | undefined) => (BALANCING_TYPES as readonly string[]).includes(type || '');
+
+/**
+ * The width these cards lay out their table or charts at. The card then scales that
+ * layout evenly to whatever width it is resized to, so the contents keep their shape.
+ */
+export const balancingLayoutWidth = (el: Element): number => {
+  const c = el.content || {};
+  if (el.element_type === 'matrix') return Math.max(488, 150 + (c.cols?.length || 0) * 84);
+  if (el.element_type === 'sweep') {
+    const n = Math.max(1, Math.min(25, Math.round(c.x?.count || 1)));
+    return Math.max(528, 150 + n * 58);
+  }
+  return 448;
+};

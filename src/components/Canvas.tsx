@@ -12,6 +12,8 @@ import { CollectionCard } from './sim/CollectionCard';
 import { SimulationCard } from './sim/SimulationCard';
 import { MatrixCard } from './sim/MatrixCard';
 import { SweepCard } from './sim/SweepCard';
+import { ScaledCard } from './sim/ScaledCard';
+import { balancingLayoutWidth, isBalancingCard } from '../sim/model';
 import { RecordCard } from './sim/RecordCard';
 import { EntryCard } from '../wiki/EntryCard';
 import { StrokeCard } from '../draw/StrokeCards';
@@ -3610,6 +3612,15 @@ export const Canvas: React.FC<CanvasProps> = ({
           newHeight = item.origHeight * k;
         }
 
+        if (isBalancingCard(item.elementType)) {
+          // Scales evenly, like a picture: the table or charts keep their shape.
+          const kx = (item.origWidth + dx) / item.origWidth;
+          const ky = (item.origHeight + dy) / Math.max(item.origHeight, 1);
+          const k = resizeDirection === 's' ? ky : resizeDirection === 'e' ? kx : (Math.abs(dx) >= Math.abs(dy) ? kx : ky);
+          newWidth = Math.min(Math.max(item.origWidth * k, 200), 2400);
+          newHeight = item.origHeight * (newWidth / item.origWidth);
+        }
+
         newWidth = Math.round(newWidth);
         newHeight = Math.round(newHeight);
 
@@ -4012,6 +4023,12 @@ export const Canvas: React.FC<CanvasProps> = ({
           newHeight = finalDom ? Math.max(finalDom.offsetHeight, hasCover ? 0 : newHeight) : newHeight;
           const entryEl = elements.find(x => x.id === item.id);
           onStyleChange(item.id, { ...(entryEl?.style || {}), is_custom_size: !hasCover });
+        }
+
+        if (isBalancingCard(item.elementType)) {
+          newWidth = dragRef.current.liveWidth ?? item.origWidth;
+          const finalDom = document.getElementById(`milanote-el-${item.id}`);
+          newHeight = finalDom ? finalDom.offsetHeight : newHeight;
         }
 
         const updates: ElementPositionUpdate[] = [{ id: item.id, x: item.origX, y: item.origY, width: newWidth, height: newHeight, z_index: item.zIndex }];
@@ -4887,13 +4904,13 @@ export const Canvas: React.FC<CanvasProps> = ({
       return <CollectionCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
     }
     if (el.element_type === 'simulation') {
-      return <SimulationCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} />;
+      return <ScaledCard layoutWidth={balancingLayoutWidth(el)}><SimulationCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} /></ScaledCard>;
     }
     if (el.element_type === 'matrix') {
-      return <MatrixCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} />;
+      return <ScaledCard layoutWidth={balancingLayoutWidth(el)}><MatrixCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} /></ScaledCard>;
     }
     if (el.element_type === 'sweep') {
-      return <SweepCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} />;
+      return <ScaledCard layoutWidth={balancingLayoutWidth(el)}><SweepCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} /></ScaledCard>;
     }
     if (el.element_type === 'record') {
       return <RecordCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;

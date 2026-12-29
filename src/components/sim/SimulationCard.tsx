@@ -50,7 +50,8 @@ export const SimulationCard: React.FC<Props> = ({ el, isEditing, onContentChange
   }, [registry, c, scenarios, shown]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const plotted = rows.filter((r) => r.plot && r.name.trim());
-  const chartW = Math.max(220, (el.width || 460) - 32);
+  // Laid out at a fixed width; the card scales it (see ScaledCard).
+  const chartW = 434;
   const stepLabel = c.step_label || 'Step';
   const firstError = runs.find((r) => r.error || r.run.error);
 
