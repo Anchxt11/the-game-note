@@ -1643,6 +1643,10 @@ body, html, #root {
   outline: none;
   min-height: 38px;
   position: relative;
+}
+
+/* Only a cell being typed in, so that dragging a table doesn't select its text. */
+.table-cell[contenteditable="true"] {
   user-select: text;
 }
 
