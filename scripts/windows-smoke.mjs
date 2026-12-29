@@ -162,6 +162,19 @@ try {
   desktopShot('4-draw');
   await page.keyboard.press('Escape');
 
+  // The drawing overlay covers the toolbar until it has closed.
+  await page.waitForSelector('[aria-label="Draw on the canvas"]', { state: 'detached', timeout: 10_000 });
+  for (const type of ['matrix', 'simulation', 'sweep']) {
+    await page.mouse.click(canvas.x + canvas.width * 0.95, canvas.y + canvas.height * 0.5);
+    await page.locator('button[title="More Tools"]').click({ timeout: 5000 });
+    await page.locator(`.more-tools-item[title^="Add a ${type} "]`).click({ timeout: 5000 });
+    await page.mouse.click(canvas.x + canvas.width * 0.95, canvas.y + canvas.height * 0.5); // places it
+    await until(`adding a ${type} card saves it`, async () => (await invoke(page, 'get_elements_by_types', { types: [type] })).length === 1);
+    await page.waitForSelector(`.sim-${type}-wrapper`, { timeout: 10_000 });
+    await sleep(500);
+    desktopShot(`5-${type}`);
+  }
+
   const backup = await invoke(page, 'create_backup', { label: 'smoke' });
   await invoke(page, 'create_board', { title: 'Made after the backup', parentId: null, colorTheme: null }).catch((e) => { throw new Error(`create_board: ${e}`); });
   const boards = async () => JSON.stringify(await invoke(page, 'list_boards', { parentId: null }));
@@ -179,8 +192,9 @@ try {
   ({ page } = session);
   assert.match(await notes(page), /Hello from Windows/);
   assert.doesNotMatch(await boards(), /Made after the backup/);
+  for (const type of ['matrix', 'simulation', 'sweep']) assert.equal((await invoke(page, 'get_elements_by_types', { types: [type] })).length, 1);
   console.log('ok - data is still there after closing and reopening the app');
-  desktopShot('5-reopened');
+  desktopShot('6-reopened');
   await quit(session);
   process.exit(0);
 } catch (e) {

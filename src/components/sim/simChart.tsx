@@ -76,6 +76,14 @@ export const StepChart: React.FC<{
   const yTicks = ticks(yRange.min, yRange.max, 3);
   const hi = hoverStep !== null && hoverStep >= 1 && hoverStep <= n ? hoverStep : null;
 
+  const stepAt = (clientX: number): number | null => {
+    const r = svgRef.current!.getBoundingClientRect();
+    const px = ((clientX - r.left) / r.width) * width;
+    if (px < M.left - 4 || px > width - M.right + 4) return null;
+    const i = n <= 1 ? 0 : Math.round(((px - M.left) / innerW) * (n - 1));
+    return Math.min(n, Math.max(1, i + 1));
+  };
+
   return (
     <div className="gn-run-chart">
       <div className="gn-run-chart-head">
@@ -96,14 +104,14 @@ export const StepChart: React.FC<{
         ref={svgRef}
         width="100%"
         viewBox={`0 0 ${width} ${height}`}
-        onPointerMove={(e) => {
-          const r = svgRef.current!.getBoundingClientRect();
-          const px = ((e.clientX - r.left) / r.width) * width;
-          if (px < M.left - 4 || px > width - M.right + 4) { onHoverStep(null); return; }
-          const i = n <= 1 ? 0 : Math.round(((px - M.left) / innerW) * (n - 1));
-          onHoverStep(Math.min(n, Math.max(1, i + 1)));
+        // A finger moves the card, so on touch a tap reads a step and the read-out stays.
+        onPointerMove={(e) => { if (e.pointerType !== 'touch') onHoverStep(stepAt(e.clientX)); }}
+        onPointerLeave={(e) => { if (e.pointerType !== 'touch') onHoverStep(null); }}
+        onClick={(e) => {
+          if ((e.nativeEvent as PointerEvent).pointerType !== 'touch') return;
+          const step = stepAt(e.clientX);
+          onHoverStep(step === hoverStep ? null : step);
         }}
-        onPointerLeave={() => onHoverStep(null)}
       >
         {yTicks.map((t) => (
           <g key={`y${t}`}>

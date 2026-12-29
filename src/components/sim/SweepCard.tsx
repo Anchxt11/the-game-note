@@ -6,7 +6,7 @@ import { useSim } from '../../sim/SimContext';
 import { validateName, formatNumber } from '../../sim/expr';
 import type { SimulationContent, SweepAxis, SweepContent } from '../../sim/model';
 import { axisValues, REDUCE_LABELS, sweepPoint, type Reduce } from '../../sim/runs';
-import { CommitInput, FormulaInput, stopDrag } from './simUi';
+import { CommitInput, FormulaInput, stopMouseDrag } from './simUi';
 import { SimPanel } from './SimPanel';
 import { heatColor } from './MatrixCard';
 import { shortNum } from './simChart';
@@ -140,7 +140,7 @@ export const SweepCard: React.FC<Props> = ({ el, isEditing, onContentChange, onS
       {firstErr && <div className="gn-sim-error-text">{firstErr}</div>}
 
       {!result.error && result.grid.length > 0 && (
-        <div className="gn-mx-wrap" {...stopDrag} onMouseLeave={() => setHover(null)}>
+        <div className="gn-mx-wrap" {...stopMouseDrag} onMouseLeave={() => setHover(null)}>
           <table className="gn-mx-table gn-sweep-table">
             <thead>
               <tr>
