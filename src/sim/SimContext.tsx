@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Element } from '../types';
 import { ipcService, resolveBoardId, hasRecentLocalWrites } from '../services/ipc';
-import { SimRegistry, EMPTY_REGISTRY } from './registry';
+import { SimRegistry, EMPTY_REGISTRY, renameInBalancingCard } from './registry';
 import { SIM_ELEMENT_TYPES, isSimDefinition, CollectionField } from './model';
 import { renameIdentifier, renameInPlaceholders } from './expr';
 
@@ -135,6 +135,8 @@ export const useSimData = ({ elements, currentBoardId, onLocalContentChange, onC
       } else if (el.element_type === 'collection') {
         const fields = (c.fields || []).map((f: CollectionField) => (f.type === 'formula' ? { ...f, expr: ren(f.expr) as string } : f));
         if (JSON.stringify(fields) !== JSON.stringify(c.fields)) next = { ...c, fields };
+      } else {
+        next = renameInBalancingCard(el, (src) => renameIdentifier(src, oldName, newName), oldName, newName);
       }
       if (next) updateContent(el.id, next);
     }

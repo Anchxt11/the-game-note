@@ -9,6 +9,11 @@ import { TaskListCard } from './TaskListCard';
 import { VariableCard } from './sim/VariableCard';
 import { CurveCard } from './sim/CurveCard';
 import { CollectionCard } from './sim/CollectionCard';
+import { SimulationCard } from './sim/SimulationCard';
+import { MatrixCard } from './sim/MatrixCard';
+import { SweepCard } from './sim/SweepCard';
+import { ScaledCard } from './sim/ScaledCard';
+import { balancingLayoutWidth, isBalancingCard } from '../sim/model';
 import { RecordCard } from './sim/RecordCard';
 import { EntryCard } from '../wiki/EntryCard';
 import { StrokeCard } from '../draw/StrokeCards';
@@ -3607,6 +3612,15 @@ export const Canvas: React.FC<CanvasProps> = ({
           newHeight = item.origHeight * k;
         }
 
+        if (isBalancingCard(item.elementType)) {
+          // Scales evenly, like a picture: the table or charts keep their shape.
+          const kx = (item.origWidth + dx) / item.origWidth;
+          const ky = (item.origHeight + dy) / Math.max(item.origHeight, 1);
+          const k = resizeDirection === 's' ? ky : resizeDirection === 'e' ? kx : (Math.abs(dx) >= Math.abs(dy) ? kx : ky);
+          newWidth = Math.min(Math.max(item.origWidth * k, 200), 2400);
+          newHeight = item.origHeight * (newWidth / item.origWidth);
+        }
+
         newWidth = Math.round(newWidth);
         newHeight = Math.round(newHeight);
 
@@ -4009,6 +4023,12 @@ export const Canvas: React.FC<CanvasProps> = ({
           newHeight = finalDom ? Math.max(finalDom.offsetHeight, hasCover ? 0 : newHeight) : newHeight;
           const entryEl = elements.find(x => x.id === item.id);
           onStyleChange(item.id, { ...(entryEl?.style || {}), is_custom_size: !hasCover });
+        }
+
+        if (isBalancingCard(item.elementType)) {
+          newWidth = dragRef.current.liveWidth ?? item.origWidth;
+          const finalDom = document.getElementById(`milanote-el-${item.id}`);
+          newHeight = finalDom ? finalDom.offsetHeight : newHeight;
         }
 
         const updates: ElementPositionUpdate[] = [{ id: item.id, x: item.origX, y: item.origY, width: newWidth, height: newHeight, z_index: item.zIndex }];
@@ -4882,6 +4902,15 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
     if (el.element_type === 'collection') {
       return <CollectionCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
+    }
+    if (el.element_type === 'simulation') {
+      return <ScaledCard layoutWidth={balancingLayoutWidth(el)}><SimulationCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} /></ScaledCard>;
+    }
+    if (el.element_type === 'matrix') {
+      return <ScaledCard layoutWidth={balancingLayoutWidth(el)}><MatrixCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} /></ScaledCard>;
+    }
+    if (el.element_type === 'sweep') {
+      return <ScaledCard layoutWidth={balancingLayoutWidth(el)}><SweepCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} /></ScaledCard>;
     }
     if (el.element_type === 'record') {
       return <RecordCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
@@ -6019,7 +6048,8 @@ export const Canvas: React.FC<CanvasProps> = ({
     const isCustomResizedVideo = el.element_type === 'link' && Boolean(el.content?.url && el.content.url.match(/youtube\.com|youtu\.be|vimeo|mp4|twitch/i)) && (el.height || 60) > 100;
 
     const isComment = el.element_type === 'comment';
-    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record' || el.element_type === 'entry';
+    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record' || el.element_type === 'entry'
+      || el.element_type === 'simulation' || el.element_type === 'matrix' || el.element_type === 'sweep';
     const isPinnedComment = isComment && Boolean(el.content?.is_pinned);
     const customBg = el.style?.background_color;
     const topStrip = el.style?.top_strip_color;
