@@ -48,6 +48,9 @@ import {
   BookOpen,
   BookPlus,
   AtSign,
+  Grid3x3,
+  Activity,
+  ScanLine,
 } from 'lucide-react';
 import { SyncStatusIndicator } from './SyncStatusIndicator';
 import { BoardIconPanel } from './BoardIconPanel';
@@ -322,6 +325,9 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
     { tool: 'variable', label: 'Variable', icon: <VariableIcon size={20} /> },
     { tool: 'curve', label: 'Curve', icon: <Spline size={20} /> },
     { tool: 'collection', label: 'Collection', icon: <Database size={20} /> },
+    { tool: 'matrix', label: 'Matrix', icon: <Grid3x3 size={20} /> },
+    { tool: 'simulation', label: 'Simulation', icon: <Activity size={20} /> },
+    { tool: 'sweep', label: 'Sweep', icon: <ScanLine size={20} /> },
   ];
 
   const handleToolPointerDown = (

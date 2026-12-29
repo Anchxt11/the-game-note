@@ -47,7 +47,7 @@ import {
 } from 'lucide-react';
 import { SimProvider, useSimData, withUniqueSimName } from './sim/SimContext';
 import { SimRegistry, EMPTY_REGISTRY } from './sim/registry';
-import { defaultCurveParams, newId } from './sim/model';
+import { defaultCurveParams, defaultBalancingContent, newId } from './sim/model';
 import { WikiProvider, useWikiData, type PendingEntryCreate } from './wiki/WikiContext';
 import { EntryPanel } from './wiki/EntryPanel';
 import { NewEntryDialog } from './wiki/NewEntryDialog';
@@ -1422,6 +1422,12 @@ export const App: React.FC = () => {
       };
       defaultWidth = 420;
       defaultHeight = 180;
+    } else if (tool === 'simulation' || tool === 'matrix' || tool === 'sweep') {
+      elementType = tool;
+      const d = defaultBalancingContent(tool, (base) => simRegistryRef.current.uniqueName(base));
+      initialContent = d.content;
+      defaultWidth = d.width;
+      defaultHeight = d.height;
     } else if (tool === 'sketch') {
       initialContent = { page: [SKETCH_PAGE.w, SKETCH_PAGE.h], strokes: [] };
       defaultWidth = SKETCH_CARD.width;
@@ -1859,7 +1865,7 @@ export const App: React.FC = () => {
   const activeEditingElement = elements.find((x) => x.id === editingElementId) || null;
   const isEditingMode = Boolean(
     editingElementId && activeEditingElement &&
-    !['table', 'variable', 'curve', 'collection', 'record', 'entry'].includes(activeEditingElement.element_type)
+    !['table', 'variable', 'curve', 'collection', 'record', 'entry', 'simulation', 'matrix', 'sweep'].includes(activeEditingElement.element_type)
   );
 
   const handleCreateRecordCard = async (collectionId: string, rowId: string, at: { x: number; y: number }) => {

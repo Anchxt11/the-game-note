@@ -25,7 +25,10 @@ export type ElementType =
   | 'record'
   | 'entry'
   | 'drawing'
-  | 'sketch';
+  | 'sketch'
+  | 'simulation'
+  | 'matrix'
+  | 'sweep';
 
 export type CardColorTint =
   | 'charcoal'

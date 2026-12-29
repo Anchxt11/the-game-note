@@ -36,6 +36,12 @@ pub enum ElementType {
     Drawing,
     /// A sketchpad: strokes on a fixed-size page.
     Sketch,
+    /// Step simulation (balancing tool).
+    Simulation,
+    /// Product matrix (rows × columns of measures).
+    Matrix,
+    /// Parameter sweep table.
+    Sweep,
 }
 
 impl ElementType {
@@ -59,6 +65,9 @@ impl ElementType {
             Self::Entry => "entry",
             Self::Drawing => "drawing",
             Self::Sketch => "sketch",
+            Self::Simulation => "simulation",
+            Self::Matrix => "matrix",
+            Self::Sweep => "sweep",
         }
     }
 
@@ -82,6 +91,9 @@ impl ElementType {
             "entry" => Some(Self::Entry),
             "drawing" => Some(Self::Drawing),
             "sketch" => Some(Self::Sketch),
+            "simulation" => Some(Self::Simulation),
+            "matrix" => Some(Self::Matrix),
+            "sweep" => Some(Self::Sweep),
             _ => None,
         }
     }

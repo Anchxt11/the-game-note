@@ -9,6 +9,9 @@ import { TaskListCard } from './TaskListCard';
 import { VariableCard } from './sim/VariableCard';
 import { CurveCard } from './sim/CurveCard';
 import { CollectionCard } from './sim/CollectionCard';
+import { SimulationCard } from './sim/SimulationCard';
+import { MatrixCard } from './sim/MatrixCard';
+import { SweepCard } from './sim/SweepCard';
 import { RecordCard } from './sim/RecordCard';
 import { EntryCard } from '../wiki/EntryCard';
 import { StrokeCard } from '../draw/StrokeCards';
@@ -4883,6 +4886,15 @@ export const Canvas: React.FC<CanvasProps> = ({
     if (el.element_type === 'collection') {
       return <CollectionCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
     }
+    if (el.element_type === 'simulation') {
+      return <SimulationCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} />;
+    }
+    if (el.element_type === 'matrix') {
+      return <MatrixCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} />;
+    }
+    if (el.element_type === 'sweep') {
+      return <SweepCard el={el} isEditing={isEditing} onContentChange={onContentChange} onSetEditingElement={onSetEditingElement} />;
+    }
     if (el.element_type === 'record') {
       return <RecordCard el={el} isEditing={isEditing} onSetEditingElement={onSetEditingElement} />;
     }
@@ -6019,7 +6031,8 @@ export const Canvas: React.FC<CanvasProps> = ({
     const isCustomResizedVideo = el.element_type === 'link' && Boolean(el.content?.url && el.content.url.match(/youtube\.com|youtu\.be|vimeo|mp4|twitch/i)) && (el.height || 60) > 100;
 
     const isComment = el.element_type === 'comment';
-    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record' || el.element_type === 'entry';
+    const isSimCard = el.element_type === 'variable' || el.element_type === 'curve' || el.element_type === 'collection' || el.element_type === 'record' || el.element_type === 'entry'
+      || el.element_type === 'simulation' || el.element_type === 'matrix' || el.element_type === 'sweep';
     const isPinnedComment = isComment && Boolean(el.content?.is_pinned);
     const customBg = el.style?.background_color;
     const topStrip = el.style?.top_strip_color;

@@ -28,6 +28,9 @@ import {
   Spline,
   Database,
   BookOpen,
+  Grid3x3,
+  Activity,
+  ScanLine,
 } from 'lucide-react';
 
 interface ToolbarProps {
@@ -167,6 +170,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     { id: 'variable', icon: VariableIcon, label: 'Variable', badgeColor: '#0ea597' },
     { id: 'curve', icon: Spline, label: 'Curve', badgeColor: '#c9844f' },
     { id: 'collection', icon: Database, label: 'Collection', badgeColor: '#6f7fe0' },
+    { id: 'matrix', icon: Grid3x3, label: 'Matrix', badgeColor: '#b8a23f' },
+    { id: 'simulation', icon: Activity, label: 'Simulation', badgeColor: '#3f93bd' },
+    { id: 'sweep', icon: ScanLine, label: 'Sweep', badgeColor: '#c0587a' },
     { id: 'entry', icon: BookOpen, label: 'Wiki entry', badgeColor: '#5e60ce' },
   ];
 

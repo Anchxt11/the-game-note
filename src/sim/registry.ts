@@ -9,12 +9,14 @@ import {
   LinkEntry,
 } from './model';
 
-type EntryKind = 'variable' | 'curve' | 'collection';
+type EntryKind = 'variable' | 'curve' | 'collection' | 'simulation' | 'matrix' | 'sweep';
 interface Entry { kind: EntryKind; el: Element }
 
 interface RowScope { collection: Element; row: CollectionRow }
 interface TableScope { cell(ref: string): Value; range(from: string, to: string): Value[] }
-interface Scope { row?: RowScope; table?: TableScope }
+/** Names local to one evaluation (a simulation step, a matrix cell); they win over project names. */
+export type Locals = Map<string, Value>;
+interface Scope { row?: RowScope; table?: TableScope; locals?: Locals }
 
 const MAX_DEPTH = 64;
 
@@ -141,6 +143,10 @@ export class SimRegistry {
   }
 
   private resolveName(name: string, scope: Scope): Value | undefined {
+    if (scope.locals) {
+      const local = scope.locals.get(name.toLowerCase());
+      if (local !== undefined) return local;
+    }
     if (scope.row) {
       const field = this.findField(scope.row.collection, name);
       if (field) return this.fieldValue(scope.row.collection, scope.row.row, field);
@@ -151,11 +157,36 @@ export class SimRegistry {
     if (entry.kind === 'curve') {
       throw new ExprError(`"${name}" is a curve — use it like ${name}(x)`);
     }
+    if (entry.kind !== 'variable') {
+      throw new ExprError(`"${name}" is a ${entry.kind} card, not a value`);
+    }
     const res = this.variableResult(entry.el);
     if (!res.ok) {
       throw new ExprError(res.code === '#CYCLE' ? res.error : `"${name}" has an error: ${res.error}`, res.code);
     }
     return res.value;
+  }
+
+  private overrideCache = new Map<string, SimRegistry>();
+
+  /**
+   * A copy of the project where some variables have fixed values, for "what if" runs
+   * (scenarios, sweeps). Names that aren't variables are ignored here.
+   */
+  withOverrides(values: Record<string, Value>): SimRegistry {
+    const keys = Object.keys(values).filter((k) => this.get(k)?.kind === 'variable');
+    if (keys.length === 0) return this;
+    const cacheKey = keys.map((k) => `${k.toLowerCase()}=${JSON.stringify(values[k])}`).sort().join('&');
+    const hit = this.overrideCache.get(cacheKey);
+    if (hit) return hit;
+    const byId = new Map<string, Value>();
+    for (const k of keys) byId.set(this.get(k)!.el.id, values[k]);
+    const literal = (v: Value) => (typeof v === 'number' ? String(v) : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : JSON.stringify(v === null ? '' : String(v)));
+    const els = this.elements.map((el) => (byId.has(el.id) ? { ...el, content: { ...el.content, expr: literal(byId.get(el.id)!) } } : el));
+    const next = new SimRegistry(els);
+    if (this.overrideCache.size > 2000) this.overrideCache.clear();
+    this.overrideCache.set(cacheKey, next);
+    return next;
   }
 
   /** Evaluate any formula in project scope (optionally as a row of a collection). */
@@ -488,6 +519,17 @@ export class SimRegistry {
     if (el.element_type === 'collection') {
       (el.content.fields || []).forEach((f: CollectionField) => { if (f.type === 'formula') add(f.expr); });
     }
+    if (el.element_type === 'simulation' || el.element_type === 'matrix' || el.element_type === 'sweep') {
+      formulasOf(el).forEach(add);
+      if (el.element_type === 'simulation') {
+        (el.content.scenarios || []).forEach((sc: any) => Object.keys(sc.values || {}).forEach((n) => out.add(n.toLowerCase())));
+      }
+      if (el.element_type === 'sweep') {
+        [el.content.x?.name, el.content.y?.name].forEach((n) => { if (n) out.add(String(n).toLowerCase()); });
+        const sim = el.content.mode === 'simulation' && el.content.sim_id ? this.getById(el.content.sim_id) : undefined;
+        if (sim?.content?.name) out.add(String(sim.content.name).toLowerCase());
+      }
+    }
     this.namesUsedCache.set(el.id, out);
     return out;
   }
@@ -501,3 +543,56 @@ export class SimRegistry {
 }
 
 export const EMPTY_REGISTRY = new SimRegistry([]);
+
+
+/** Every formula in a simulation, matrix or sweep card. */
+export const formulasOf = (el: Element): string[] => {
+  const c = el.content || {};
+  const out: unknown[] = [];
+  if (el.element_type === 'simulation') {
+    out.push(c.steps);
+    (c.rows || []).forEach((r: any) => { out.push(r.start, r.expr); });
+    (c.scenarios || []).forEach((sc: any) => Object.values(sc.values || {}).forEach((v) => out.push(v)));
+  } else if (el.element_type === 'matrix') {
+    [...(c.rows || []), ...(c.cols || [])].forEach((it: any) => Object.values(it.values || {}).forEach((v) => out.push(v)));
+    (c.measures || []).forEach((m: any) => out.push(m.expr));
+    Object.values(c.overrides || {}).forEach((v) => out.push(v));
+  } else if (el.element_type === 'sweep') {
+    [c.x, c.y].forEach((a: any) => { if (a) out.push(a.from, a.to); });
+    out.push(c.expr);
+  }
+  return out.filter((v): v is string => typeof v === 'string' && v.trim() !== '');
+};
+
+/** Renames `oldName` in every formula (and input name) of a simulation, matrix or sweep card. */
+export const renameInBalancingCard = (el: Element, ren: (src: string) => string, oldName: string, newName: string): Record<string, any> | null => {
+  const c = el.content || {};
+  const lower = oldName.toLowerCase();
+  const r = (v: unknown) => (typeof v === 'string' ? ren(v) : v);
+  const rk = (k: string) => (k.toLowerCase() === lower ? newName : k);
+  const mapVals = (o: Record<string, any> | undefined, keys = false) =>
+    Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [keys ? rk(k) : k, r(v)]));
+  let next: Record<string, any> = c;
+  if (el.element_type === 'simulation') {
+    next = {
+      ...c,
+      steps: r(c.steps),
+      rows: (c.rows || []).map((row: any) => ({ ...row, start: r(row.start), expr: r(row.expr) })),
+      scenarios: (c.scenarios || []).map((sc: any) => ({ ...sc, values: mapVals(sc.values, true) })),
+    };
+  } else if (el.element_type === 'matrix') {
+    next = {
+      ...c,
+      rows: (c.rows || []).map((it: any) => ({ ...it, values: mapVals(it.values) })),
+      cols: (c.cols || []).map((it: any) => ({ ...it, values: mapVals(it.values) })),
+      measures: (c.measures || []).map((m: any) => ({ ...m, expr: r(m.expr) })),
+      overrides: mapVals(c.overrides),
+    };
+  } else if (el.element_type === 'sweep') {
+    const axis = (a: any) => (a ? { ...a, name: rk(String(a.name || '')), from: r(a.from), to: r(a.to) } : a);
+    next = { ...c, x: axis(c.x), y: axis(c.y), expr: r(c.expr) };
+  } else {
+    return null;
+  }
+  return JSON.stringify(next) === JSON.stringify(c) ? null : next;
+};
