@@ -112,7 +112,11 @@ export const App: React.FC = () => {
   const setEditingElementId = useCallback((id: string | null) => {
     // The card's text field goes away when editing ends, so what was typed is saved first.
     const open = editingElementIdRef.current;
-    if (open && open !== id) commitFocusedField(document.getElementById(`milanote-el-${open}`));
+    if (open && open !== id) {
+      commitFocusedField(document.getElementById(`milanote-el-${open}`));
+      // Design cards edit in a side panel outside the card.
+      commitFocusedField(document.querySelector(`[data-sim-panel-for="${open}"]`));
+    }
     setEditingElementIdState(id);
   }, []);
   /** The open stroke editor: the Draw overlay (`element` null for a new drawing) or a sketchpad. */

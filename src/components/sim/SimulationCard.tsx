@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, Plus, Trash2, ArrowUp, ArrowDown, X } from 'lucide-react';
 import type { Element } from '../../types';
 import { useSim } from '../../sim/SimContext';
@@ -6,6 +6,7 @@ import { validateName, formatNumber } from '../../sim/expr';
 import { newId, type Scenario, type SimRow, type SimulationContent } from '../../sim/model';
 import { runSimulation, scenarioValues, type SimRun } from '../../sim/runs';
 import { CommitInput, FormulaInput, stopDrag } from './simUi';
+import { SimPanel } from './SimPanel';
 import { RUN_COLORS, StepChart } from './simChart';
 
 interface Props {
@@ -24,6 +25,7 @@ export const SimulationCard: React.FC<Props> = ({ el, isEditing, onContentChange
   const { registry, renameReferences } = useSim();
   const c = el.content as SimulationContent;
   const save = (patch: Partial<SimulationContent>) => onContentChange(el.id, { ...el.content, ...patch });
+  const closePanel = useCallback(() => onSetEditingElement(null), [onSetEditingElement]);
   const nameProblem = registry.nameProblems.get(el.id) || validateName(c.name || '');
   const rows = c.rows || [];
   const scenarios = c.scenarios || [];
@@ -179,7 +181,8 @@ export const SimulationCard: React.FC<Props> = ({ el, isEditing, onContentChange
       {c.description && !isEditing && <div className="gn-sim-desc">{c.description}</div>}
 
       {isEditing && (
-        <div className="gn-sim-form" {...stopDrag}>
+        <SimPanel elId={el.id} icon={<Activity size={13} />} badge="run" kicker="Simulation" title={c.name} onClose={closePanel}>
+        <div className="gn-sim-form gn-sim-form-panel">
           <div className="gn-run-form-grid">
             <div>
               <label className="gn-sim-label">Name</label>
@@ -312,6 +315,7 @@ export const SimulationCard: React.FC<Props> = ({ el, isEditing, onContentChange
             <button type="button" className="gn-sim-btn primary" onClick={() => onSetEditingElement(null)}>Done</button>
           </div>
         </div>
+        </SimPanel>
       )}
     </div>
   );

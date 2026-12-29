@@ -755,3 +755,14 @@
   background-position: right 8px center;
 }
 .gn-sim-form > .gn-sim-btn.secondary { align-self: flex-start; }
+
+/* Side panel for a design card's settings (same frame as the wiki entry page) */
+.gn-sim-panel { border-top-color: var(--milanote-teal, #0ea597); width: min(520px, calc(100vw - 16px)); }
+.gn-sim-panel .gn-entry-panel-head { min-width: 0; }
+.gn-sim-panel-titles { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.gn-sim-panel-kicker { font-size: 11px; color: rgba(255, 255, 255, 0.5); text-transform: uppercase; letter-spacing: 0.04em; }
+.gn-sim-panel-title { font-size: 14px; font-weight: 600; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gn-sim-panel-body.gn-sim-card { width: auto; gap: 10px; padding: 12px 16px 24px; }
+.gn-sim-panel .gn-sim-form { margin-top: 0; padding-top: 0; border-top: 0; }
+.gn-sim-panel .gn-mx-detail { padding: 10px; }
+.gn-sim-panel .gn-mx-detail + .gn-sim-form { border-top: 1px solid var(--gn-sim-line); padding-top: 10px; }

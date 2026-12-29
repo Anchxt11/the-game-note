@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Grid3x3, AlertTriangle, Plus, Trash2, X, RotateCcw } from 'lucide-react';
 import type { Element } from '../../types';
 import { useSim } from '../../sim/SimContext';
@@ -6,6 +6,7 @@ import { validateName } from '../../sim/expr';
 import { newId, type MatrixAxisItem, type MatrixContent, type MatrixMeasure } from '../../sim/model';
 import { computeMatrix, formatMeasure, overrideKey } from '../../sim/runs';
 import { CommitInput, FormulaInput, stopDrag } from './simUi';
+import { SimPanel } from './SimPanel';
 
 interface Props {
   el: Element;
@@ -32,12 +33,15 @@ export const MatrixCard: React.FC<Props> = ({ el, isEditing, onContentChange, on
   const { registry, renameReferences } = useSim();
   const c = el.content as MatrixContent;
   const save = (patch: Partial<MatrixContent>) => onContentChange(el.id, { ...el.content, ...patch });
+  const closePanel = useCallback(() => onSetEditingElement(null), [onSetEditingElement]);
   const nameProblem = registry.nameProblems.get(el.id) || validateName(c.name || '');
   const rows = c.rows || [];
   const cols = c.cols || [];
   const measures = c.measures || [];
   const shownMeasure = measures.find((m) => m.id === c.shown) || measures[0];
   const [picked, setPicked] = useState<{ r: string; c: string } | null>(null);
+  // The picked cell belongs to the open panel.
+  useEffect(() => { if (!isEditing) setPicked(null); }, [isEditing]);
 
   const { cells, axisErrors } = useMemo(() => computeMatrix(registry, c), [registry, c]);
 
@@ -118,6 +122,40 @@ export const MatrixCard: React.FC<Props> = ({ el, isEditing, onContentChange, on
 
   const setMeasure = (id: string, patch: Partial<MatrixMeasure>) => save({ measures: measures.map((m) => (m.id === id ? { ...m, ...patch } : m)) });
 
+  const cellSection = pickedCell && pickedRow >= 0 && pickedCol >= 0 ? (
+        <div className="gn-mx-detail">
+          <div className="gn-mx-detail-head">
+            <strong>{rows[pickedRow].label} · {cols[pickedCol].label}</strong>
+            <button type="button" className="gn-coll-icon-btn" title="Back to the settings" onClick={() => setPicked(null)}><X size={13} /></button>
+          </div>
+          <div className="gn-sim-hint">Type a value to set it by hand. Leave it empty to use the formula.</div>
+          {measures.map((m) => {
+            const res = pickedCell.values[m.id];
+            const manualSrc = c.overrides?.[overrideKey(rows[pickedRow].id, cols[pickedCol].id, m.id)] || '';
+            return (
+              <div key={m.id} className="gn-mx-detail-row">
+                <span className="mono">{m.name}</span>
+                <span className={`gn-mx-detail-val ${res && !res.ok ? 'bad' : ''}`} title={res && !res.ok ? res.error : undefined}>{formatMeasure(registry, m, res)}</span>
+                <FormulaInput
+                  value={manualSrc}
+                  placeholder={m.expr || 'formula'}
+                  onCommit={(v) => setOverride(rows[pickedRow].id, cols[pickedCol].id, m.id, v)}
+                  extraNames={localNames}
+                  ariaLabel={`${m.name} by hand`}
+                />
+                <button
+                  type="button"
+                  className="gn-coll-icon-btn"
+                  title="Back to the formula"
+                  disabled={!manualSrc}
+                  onClick={() => setOverride(rows[pickedRow].id, cols[pickedCol].id, m.id, '')}
+                ><RotateCcw size={12} /></button>
+              </div>
+            );
+          })}
+        </div>
+  ) : null;
+
   return (
     <div className={`gn-sim-card gn-mx-card ${isEditing ? 'editing' : ''}`}>
       <div className="gn-sim-head">
@@ -166,7 +204,11 @@ export const MatrixCard: React.FC<Props> = ({ el, isEditing, onContentChange, on
                         className={`gn-mx-cell ${isPicked ? 'picked' : ''} ${res && !res.ok ? 'bad' : ''}`}
                         style={{ background: heatColor(num, range.min, range.max) }}
                         title={res && !res.ok ? res.error : manual ? 'Set by hand' : undefined}
-                        onClick={() => setPicked(isPicked ? null : { r: row.id, c: col.id })}
+                        onClick={() => {
+                          setPicked(isPicked && isEditing ? null : { r: row.id, c: col.id });
+                          // After the canvas has finished selecting the card on this click.
+                          if (!isEditing) setTimeout(() => onSetEditingElement(el.id), 0);
+                        }}
                       >
                         {formatMeasure(registry, shownMeasure, res)}
                         {manual && <span className="gn-mx-manual" aria-label="set by hand" />}
@@ -182,44 +224,13 @@ export const MatrixCard: React.FC<Props> = ({ el, isEditing, onContentChange, on
         !isEditing && <div className="gn-sim-hint">Double-click to add {c.row_label || 'rows'} and {c.col_label || 'columns'}.</div>
       )}
 
-      {pickedCell && pickedRow >= 0 && pickedCol >= 0 && (
-        <div className="gn-mx-detail" {...stopDrag}>
-          <div className="gn-mx-detail-head">
-            <strong>{rows[pickedRow].label} · {cols[pickedCol].label}</strong>
-            <button type="button" className="gn-coll-icon-btn" title="Close" onClick={() => setPicked(null)}><X size={13} /></button>
-          </div>
-          <div className="gn-sim-hint">Type a value to set it by hand. Leave it empty to use the formula.</div>
-          {measures.map((m) => {
-            const res = pickedCell.values[m.id];
-            const manualSrc = c.overrides?.[overrideKey(rows[pickedRow].id, cols[pickedCol].id, m.id)] || '';
-            return (
-              <div key={m.id} className="gn-mx-detail-row">
-                <span className="mono">{m.name}</span>
-                <span className={`gn-mx-detail-val ${res && !res.ok ? 'bad' : ''}`} title={res && !res.ok ? res.error : undefined}>{formatMeasure(registry, m, res)}</span>
-                <FormulaInput
-                  value={manualSrc}
-                  placeholder={m.expr || 'formula'}
-                  onCommit={(v) => setOverride(rows[pickedRow].id, cols[pickedCol].id, m.id, v)}
-                  extraNames={localNames}
-                  ariaLabel={`${m.name} by hand`}
-                />
-                <button
-                  type="button"
-                  className="gn-coll-icon-btn"
-                  title="Back to the formula"
-                  disabled={!manualSrc}
-                  onClick={() => setOverride(rows[pickedRow].id, cols[pickedCol].id, m.id, '')}
-                ><RotateCcw size={12} /></button>
-              </div>
-            );
-          })}
-        </div>
-      )}
 
       {c.description && !isEditing && <div className="gn-sim-desc">{c.description}</div>}
 
       {isEditing && (
-        <div className="gn-sim-form" {...stopDrag}>
+        <SimPanel elId={el.id} icon={<Grid3x3 size={13} />} badge="mx" kicker="Matrix" title={c.name} onClose={closePanel}>
+          {cellSection}
+        <div className="gn-sim-form gn-sim-form-panel">
           <div className="gn-run-form-grid">
             <div>
               <label className="gn-sim-label">Name</label>
@@ -279,6 +290,7 @@ export const MatrixCard: React.FC<Props> = ({ el, isEditing, onContentChange, on
             <button type="button" className="gn-sim-btn primary" onClick={() => onSetEditingElement(null)}>Done</button>
           </div>
         </div>
+        </SimPanel>
       )}
     </div>
   );

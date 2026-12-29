@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { ScanLine, AlertTriangle, ArrowLeftRight } from 'lucide-react';
 import type { Element } from '../../types';
 import type { Value } from '../../sim/expr';
@@ -7,6 +7,7 @@ import { validateName, formatNumber } from '../../sim/expr';
 import type { SimulationContent, SweepAxis, SweepContent } from '../../sim/model';
 import { axisValues, REDUCE_LABELS, sweepPoint, type Reduce } from '../../sim/runs';
 import { CommitInput, FormulaInput, stopDrag } from './simUi';
+import { SimPanel } from './SimPanel';
 import { heatColor } from './MatrixCard';
 import { shortNum } from './simChart';
 
@@ -25,6 +26,7 @@ export const SweepCard: React.FC<Props> = ({ el, isEditing, onContentChange, onS
   const { registry, renameReferences } = useSim();
   const c = el.content as SweepContent;
   const save = (patch: Partial<SweepContent>) => onContentChange(el.id, { ...el.content, ...patch });
+  const closePanel = useCallback(() => onSetEditingElement(null), [onSetEditingElement]);
   const nameProblem = registry.nameProblems.get(el.id) || validateName(c.name || '');
   const [hover, setHover] = useState<{ xi: number; yi: number } | null>(null);
 
@@ -192,7 +194,8 @@ export const SweepCard: React.FC<Props> = ({ el, isEditing, onContentChange, onS
       {c.description && !isEditing && <div className="gn-sim-desc">{c.description}</div>}
 
       {isEditing && (
-        <div className="gn-sim-form" {...stopDrag}>
+        <SimPanel elId={el.id} icon={<ScanLine size={13} />} badge="sweep" kicker="Sweep" title={c.name} onClose={closePanel}>
+        <div className="gn-sim-form gn-sim-form-panel">
           <label className="gn-sim-label">Name</label>
           <CommitInput value={c.name || ''} onCommit={commitName} invalid={Boolean(nameProblem)} className="mono" ariaLabel="Sweep name" />
           {nameProblem && <div className="gn-sim-field-error">{nameProblem}</div>}
@@ -243,6 +246,7 @@ export const SweepCard: React.FC<Props> = ({ el, isEditing, onContentChange, onS
             <button type="button" className="gn-sim-btn primary" onClick={() => onSetEditingElement(null)}>Done</button>
           </div>
         </div>
+        </SimPanel>
       )}
     </div>
   );
