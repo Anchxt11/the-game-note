@@ -164,11 +164,23 @@ try {
 
   // The drawing overlay covers the toolbar until it has closed.
   await page.waitForSelector('[aria-label="Draw on the canvas"]', { state: 'detached', timeout: 10_000 });
+  const clickEmptySpot = async () => {
+    const spot = await page.evaluate(({ x, y, width, height }) => {
+      for (let fy = 0.1; fy < 0.95; fy += 0.05) for (let fx = 0.05; fx < 0.95; fx += 0.05) {
+        const at = [x + width * fx, y + height * fy];
+        const el = document.elementFromPoint(...at);
+        if (el?.closest('.canvas-viewport') && !el.closest('.milanote-card, button')) return at;
+      }
+      return null;
+    }, canvas);
+    assert.ok(spot, 'no empty spot on the canvas');
+    await page.mouse.click(...spot);
+  };
   for (const type of ['matrix', 'simulation', 'sweep']) {
-    await page.mouse.click(canvas.x + canvas.width * 0.95, canvas.y + canvas.height * 0.5);
+    await clickEmptySpot();
     await page.locator('button[title="More Tools"]').click({ timeout: 5000 });
     await page.locator(`.more-tools-item[title^="Add a ${type} "]`).click({ timeout: 5000 });
-    await page.mouse.click(canvas.x + canvas.width * 0.95, canvas.y + canvas.height * 0.5); // places it
+    await clickEmptySpot(); // places it
     await until(`adding a ${type} card saves it`, async () => (await invoke(page, 'get_elements_by_types', { types: [type] })).length === 1);
     await page.waitForSelector(`.sim-${type}-wrapper`, { timeout: 10_000 });
     await sleep(500);
