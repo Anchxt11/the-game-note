@@ -11,6 +11,16 @@ export const stopDrag = {
   onDoubleClick: (e: React.MouseEvent) => e.stopPropagation(),
 };
 
+/**
+ * For tables and charts that fill a card: a mouse can point at them without dragging the
+ * card, while a finger or pen still moves the card, since there is little else to hold.
+ */
+export const stopMouseDrag = {
+  ...stopDrag,
+  onPointerDown: (e: React.PointerEvent) => { if (e.pointerType === 'mouse') e.stopPropagation(); },
+  onTouchStart: undefined,
+};
+
 /** Text input that commits on blur/Enter (not every keystroke) and reverts on Escape. */
 export const CommitInput: React.FC<{
   value: string;

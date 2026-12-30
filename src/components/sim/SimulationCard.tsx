@@ -1,11 +1,12 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, Plus, Trash2, ArrowUp, ArrowDown, X } from 'lucide-react';
 import type { Element } from '../../types';
+import { isTouchPrimary } from '../../utils/platform';
 import { useSim } from '../../sim/SimContext';
 import { validateName, formatNumber } from '../../sim/expr';
 import { newId, type Scenario, type SimRow, type SimulationContent } from '../../sim/model';
 import { runSimulation, scenarioValues, type SimRun } from '../../sim/runs';
-import { CommitInput, FormulaInput, stopDrag } from './simUi';
+import { CommitInput, FormulaInput, stopDrag, stopMouseDrag } from './simUi';
 import { SimPanel } from './SimPanel';
 import { RUN_COLORS, StepChart } from './simChart';
 
@@ -137,9 +138,9 @@ export const SimulationCard: React.FC<Props> = ({ el, isEditing, onContentChange
       )}
 
       {plotted.length === 0 && !isEditing && (
-        <div className="gn-sim-hint">Double-click to set up the rows, then tick “chart” on the ones to draw.</div>
+        <div className="gn-sim-hint">{isTouchPrimary() ? 'Double-tap' : 'Double-click'} to set up the rows, then tick “chart” on the ones to draw.</div>
       )}
-      <div className="gn-run-charts" {...stopDrag}>
+      <div className="gn-run-charts" {...stopMouseDrag}>
         {plotted.map((r) => (
           <StepChart
             key={r.id}
@@ -155,7 +156,7 @@ export const SimulationCard: React.FC<Props> = ({ el, isEditing, onContentChange
       </div>
 
       {rows.length > 0 && runs.length > 0 && (
-        <div className="gn-run-summary" {...stopDrag}>
+        <div className="gn-run-summary" {...stopMouseDrag}>
           <table>
             <thead>
               <tr>

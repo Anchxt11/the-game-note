@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Grid3x3, AlertTriangle, Plus, Trash2, X, RotateCcw } from 'lucide-react';
 import type { Element } from '../../types';
+import { isTouchPrimary } from '../../utils/platform';
 import { useSim } from '../../sim/SimContext';
 import { validateName } from '../../sim/expr';
 import { newId, type MatrixAxisItem, type MatrixContent, type MatrixMeasure } from '../../sim/model';
 import { computeMatrix, formatMeasure, overrideKey } from '../../sim/runs';
-import { CommitInput, FormulaInput, stopDrag } from './simUi';
+import { CommitInput, FormulaInput, stopDrag, stopMouseDrag } from './simUi';
 import { SimPanel } from './SimPanel';
 
 interface Props {
@@ -150,6 +151,7 @@ export const MatrixCard: React.FC<Props> = ({ el, isEditing, onContentChange, on
                   disabled={!manualSrc}
                   onClick={() => setOverride(rows[pickedRow].id, cols[pickedCol].id, m.id, '')}
                 ><RotateCcw size={12} /></button>
+                {res && !res.ok && <span className="gn-mx-detail-error">{res.error}</span>}
               </div>
             );
           })}
@@ -177,7 +179,7 @@ export const MatrixCard: React.FC<Props> = ({ el, isEditing, onContentChange, on
       {axisErrors.length > 0 && <div className="gn-sim-error-text">{axisErrors[0]}</div>}
 
       {rows.length && cols.length ? (
-        <div className="gn-mx-wrap" {...stopDrag}>
+        <div className="gn-mx-wrap" {...stopMouseDrag}>
           <table className="gn-mx-table">
             <thead>
               <tr>
@@ -221,7 +223,7 @@ export const MatrixCard: React.FC<Props> = ({ el, isEditing, onContentChange, on
           </table>
         </div>
       ) : (
-        !isEditing && <div className="gn-sim-hint">Double-click to add {c.row_label || 'rows'} and {c.col_label || 'columns'}.</div>
+        !isEditing && <div className="gn-sim-hint">{isTouchPrimary() ? 'Double-tap' : 'Double-click'} to add {c.row_label || 'rows'} and {c.col_label || 'columns'}.</div>
       )}
 
 
