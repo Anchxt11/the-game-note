@@ -3633,7 +3633,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
         const elDiv = document.getElementById(`milanote-el-${elementId}`);
         const currentEl = elements.find((x) => x.id === elementId);
-        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || item.elementType === 'entry' || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
+        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || item.elementType === 'entry' || isBalancingCard(item.elementType) || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
         if (elDiv) {
           elDiv.style.transform = `translate(${Math.round(item.origX)}px, ${Math.round(item.origY)}px)`;
           elDiv.style.width = `${newWidth}px`;
@@ -4058,7 +4058,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         onUpdateElementPositions(updates);
         const elDiv = document.getElementById(`milanote-el-${item.id}`);
         const currentEl = elements.find((x) => x.id === item.id);
-        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || item.elementType === 'entry' || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
+        const isAutoHeightEl = item.isColumn || item.elementType === 'task_list' || item.elementType === 'entry' || isBalancingCard(item.elementType) || (item.elementType === 'image' && Boolean(currentEl?.content?.show_caption));
         if (elDiv) {
           elDiv.style.transform = `translate(${Math.round(item.origX)}px, ${Math.round(item.origY)}px)`;
           elDiv.style.width = `${newWidth}px`;

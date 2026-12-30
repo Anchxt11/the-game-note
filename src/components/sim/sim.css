@@ -792,3 +792,9 @@ body:is(.device-phone, .device-tablet) .gn-sim-panel .gn-run-row .gn-run-row-nam
 body:is(.device-phone, .device-tablet) .gn-sim-panel .gn-run-row .gn-run-row-unit { order: -1; }
 /* A finger drags the card, so a long table can't also scroll: show all of it. */
 body:is(.device-phone, .device-tablet) .gn-mx-wrap { max-height: none; }
+.gn-pick { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.gn-pick-menu { width: 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px; background: #232326; }
+.gn-pick-items { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; }
+.gn-pick-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border: 0; border-radius: 5px; background: transparent; color: #fff; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.gn-pick-item:hover { background: rgba(14, 165, 151, 0.18); }
+.gn-pick-hint { color: rgba(255, 255, 255, 0.45); font-size: 11.5px; white-space: nowrap; }
