@@ -8,6 +8,7 @@ import { newId, type Scenario, type SimRow, type SimulationContent } from '../..
 import { runSimulation, scenarioValues, type SimRun } from '../../sim/runs';
 import { CommitInput, FormulaInput, stopDrag, stopMouseDrag } from './simUi';
 import { SimPanel } from './SimPanel';
+import { PickList } from './PickList';
 import { RUN_COLORS, StepChart } from './simChart';
 
 interface Props {
@@ -286,24 +287,20 @@ export const SimulationCard: React.FC<Props> = ({ el, isEditing, onContentChange
                     ><X size={12} /></button>
                   </div>
                 ))}
-                <select
-                  className="gn-sim-select gn-run-scenario-add"
-                  value=""
-                  aria-label="Change a value in this scenario"
-                  onChange={(e) => {
-                    const name = e.target.value;
-                    if (!name) return;
+                <PickList
+                  label="+ Change a value…"
+                  options={scenarioNameOptions.filter((o) => !(o.name in (s.values || {})))}
+                  onPick={(name) => {
                     const row = rows.find((r) => r.name === name);
                     const variable = registry.get(name);
-                    const current = row ? String((row.kind === 'state' ? row.start : row.expr) || '0') : variable ? String(variable.el.content.expr ?? '') : '';
+                    // A calc row's formula may use other rows, which a scenario can't, so start from its first value.
+                    const firstCalc = row?.kind === 'calc' ? runSimulation(registry, c, {}).series[row.name]?.[0] : undefined;
+                    const current = row
+                      ? (row.kind === 'state' ? String(row.start || '0') : Number.isFinite(firstCalc) ? String(Number((firstCalc as number).toPrecision(6))) : '0')
+                      : variable ? String(variable.el.content.expr ?? '') : '';
                     setScenario(s.id, { values: { ...s.values, [name]: current } });
                   }}
-                >
-                  <option value="">+ Change a value…</option>
-                  {scenarioNameOptions.filter((o) => !(o.name in (s.values || {}))).map((o) => (
-                    <option key={o.name} value={o.name}>{o.name} ({o.hint})</option>
-                  ))}
-                </select>
+                />
               </div>
             ))}
           </div>
